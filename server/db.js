@@ -223,6 +223,67 @@ db.exec(`
     updated_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_spread_links_project ON spread_links(project_code, created_at);
+
+  -- 评审标准库（KB-40/41）：标准、版本、条款三层，历史版本条款不覆盖
+  CREATE TABLE IF NOT EXISTS standards (
+    code TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    current_version TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS standard_versions (
+    standard_code TEXT NOT NULL,
+    version TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (standard_code, version)
+  );
+  CREATE TABLE IF NOT EXISTS standard_clauses (
+    standard_code TEXT NOT NULL,
+    version TEXT NOT NULL,
+    clause_no TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL,
+    sort_order REAL NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (standard_code, version, clause_no)
+  );
+  CREATE INDEX IF NOT EXISTS idx_standard_clauses_search ON standard_clauses(standard_code, version, sort_order);
+
+  -- 可入库的结论文档（KB-45～47）：审核通过才进入公共入库检索
+  CREATE TABLE IF NOT EXISTS conclusion_docs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_type TEXT NOT NULL,
+    title TEXT NOT NULL,
+    content TEXT NOT NULL,
+    source_type TEXT NOT NULL DEFAULT 'manual',
+    source_id TEXT NOT NULL DEFAULT '',
+    project_code TEXT NOT NULL,
+    section TEXT NOT NULL DEFAULT '',
+    tags TEXT NOT NULL DEFAULT '[]',
+    standard_refs TEXT NOT NULL DEFAULT '[]',
+    author_id TEXT NOT NULL,
+    author_name TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending_review',
+    reviewer_id TEXT,
+    reviewer_name TEXT NOT NULL DEFAULT '',
+    review_note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    reviewed_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_conclusion_docs_status ON conclusion_docs(status, doc_type, project_code, created_at);
+  CREATE INDEX IF NOT EXISTS idx_conclusion_docs_author ON conclusion_docs(author_id, created_at);
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_conclusion_docs_source_author
+    ON conclusion_docs(source_type, source_id, author_id)
+    WHERE source_type <> 'manual' AND source_id <> '';
 `);
 
 function ensureColumn(table, column, definition) {

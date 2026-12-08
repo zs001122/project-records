@@ -287,3 +287,7 @@ button.project-row:hover { background: #f8faff; }
   .drawer-overlay { display: block; position: fixed; inset: 0; z-index: 55; background: rgba(16,27,52,.4); }
   .topbar { gap: 8px; }
 }
+
+/* 记录中的标准条款引用（KB-42） */
+.record-standard-refs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.record-standard-ref { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 4px 8px; border: 1px solid #d8e2f5; border-radius: 6px; background: #f3f7ff; color: #315b9e; font-family: ui-monospace, monospace; font-size: 10px; }

@@ -1,12 +1,14 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue';
 import { api } from '../api.js';
+import { toastError, toastSuccess } from '../domain/toast.js';
 
 const props = defineProps({ project: Object });
 const canGenerate = computed(() => !!props.project.features?.['report.generate']);
 const reports = ref([]);
 const loading = ref(false);
 const generating = ref(false);
+const converting = ref(false);
 const error = ref('');
 const selected = ref(null);
 
@@ -28,6 +30,16 @@ async function generate() {
     selected.value = r;
   } catch (e) { error.value = e.message; }
   finally { generating.value = false; }
+}
+
+async function convertToConclusion() {
+  if (!selected.value) return;
+  converting.value = true;
+  try {
+    await api.conclusionFromReport({ reportId: selected.value.id });
+    toastSuccess('已生成结论文档，提交人工审核；审核通过后才入库');
+  } catch (e) { toastError(e.message); }
+  finally { converting.value = false; }
 }
 
 function esc(s) {
@@ -103,6 +115,7 @@ function render(md) {
           <span :class="selected.status === 'fallback' ? 'tag' : 'tag tag-green'">{{ selected.status === 'fallback' ? '规则生成' : 'AI 生成' }}</span>
           <span class="tag">{{ selected.model || 'unknown' }}</span>
           <span class="muted">输入 {{ selected.input_record_count ?? '—' }} 条 / {{ selected.input_project_count ?? '—' }} 个项目</span>
+          <button class="btn btn-mini btn-secondary" :disabled="converting" @click="convertToConclusion">{{ converting ? '提交中…' : '转为结论文档' }}</button>
         </div>
         <article class="markdown" v-html="render(selected.content)"></article>
       </div>

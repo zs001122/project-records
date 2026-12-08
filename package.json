@@ -12,15 +12,18 @@
     "start": "node --experimental-sqlite --env-file-if-exists=.env server/index.js",
     "mcp": "node mcp/server.js",
     "test:mcp": "node --experimental-sqlite tests/mcp.mjs && node --experimental-sqlite tests/mcp-http.mjs",
-    "test": "node --experimental-sqlite tests/smoke.mjs && node --experimental-sqlite tests/techexcel.mjs && node --experimental-sqlite tests/ui-api.mjs && node --experimental-sqlite tests/record-types.mjs",
+    "test": "node --experimental-sqlite tests/smoke.mjs && node --experimental-sqlite tests/techexcel.mjs && node --experimental-sqlite tests/ui-api.mjs && node --experimental-sqlite tests/record-types.mjs && node --experimental-sqlite tests/standards.mjs && node --experimental-sqlite tests/conclusion-docs.mjs",
     "test:smoke": "node --experimental-sqlite tests/smoke.mjs",
     "test:techexcel": "node --experimental-sqlite tests/techexcel.mjs",
     "test:ui-api": "node --experimental-sqlite tests/ui-api.mjs",
-    "test:record-types": "node --experimental-sqlite tests/record-types.mjs"
+    "test:record-types": "node --experimental-sqlite tests/record-types.mjs",
+    "test:standards": "node --experimental-sqlite tests/standards.mjs",
+    "test:conclusions": "node --experimental-sqlite tests/conclusion-docs.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "express": "^4.21.2",
+    "xlsx": "^0.18.5",
     "zod": "^4.6.7"
   },
   "devDependencies": {

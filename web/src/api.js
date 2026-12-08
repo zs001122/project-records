@@ -56,6 +56,24 @@ export const api = {
   deleteImage: (token) => request(`/api/images/${encodeURIComponent(token)}`, { method: 'DELETE' }),
   reports: (code) => request(`/api/reports?projectCode=${encodeURIComponent(code)}`),
   generateReport: (code) => request('/api/reports/generate', json('POST', { projectCode: code }, { 'Idempotency-Key': idKey() })),
+
+  // 评审标准库：成员检索，管理员维护与批量导入
+  standards: (query = {}) => request('/api/standards', { query }),
+  standard: (code, version = '') => request(`/api/standards/${encodeURIComponent(code)}`, { query: { version } }),
+  createStandard: (body) => request('/api/admin/standards', json('POST', body)),
+  updateStandard: (code, body) => request(`/api/admin/standards/${encodeURIComponent(code)}`, json('PUT', body)),
+  createStandardVersion: (code, body) => request(`/api/admin/standards/${encodeURIComponent(code)}/versions`, json('POST', body)),
+  saveStandardClause: (code, version, clauseNo, body) => request(`/api/admin/standards/${encodeURIComponent(code)}/versions/${encodeURIComponent(version)}/clauses/${encodeURIComponent(clauseNo)}`, json('PUT', body)),
+  importStandard: (body) => request('/api/admin/standards/import', json('POST', body)),
+
+  // 结论文档：提交、审核与入库检索
+  conclusionDocs: (query = {}) => request('/api/conclusion-docs', { query }),
+  conclusionDoc: (id) => request(`/api/conclusion-docs/${id}`),
+  createConclusionDoc: (body) => request('/api/conclusion-docs', json('POST', body)),
+  conclusionFromReport: (body) => request('/api/conclusion-docs/from-report', json('POST', body)),
+  conclusionFromRecord: (body) => request('/api/conclusion-docs/from-record', json('POST', body)),
+  updateConclusionDoc: (id, body) => request(`/api/conclusion-docs/${id}`, json('PUT', body)),
+  reviewConclusionDoc: (id, body) => request(`/api/conclusion-docs/${id}/review`, json('PUT', body)),
   logout: () => request('/api/logout', { method: 'POST' }),
   mcpConfig: () => request('/api/mcp/config'),
   createMcpToken: () => request('/api/mcp/token', { method: 'POST' }),

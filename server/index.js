@@ -11,6 +11,8 @@ import { generateReport } from './ai.js';
 import { getMcpTokenStatus, issueMcpToken } from './mcp-tokens.js';
 import { runImport } from './techexcel/index.js';
 import { rulesView, saveRules } from './techexcel/rules.js';
+import { registerStandardRoutes, normalizeStandardRefs, standardRefDetails } from './standards.js';
+import { registerConclusionRoutes } from './conclusions.js';
 import { handleMcpRequest } from '../mcp/remote.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -110,6 +112,7 @@ const TASK_TITLE_STMT = db.prepare('SELECT title FROM tasks WHERE project_code =
 function recordView(row) {
   const record = rowToRecord(row);
   if (record.task_id) record.task_title = TASK_TITLE_STMT.get(row.project_code, String(record.task_id))?.title || '';
+  record.standard_ref_details = standardRefDetails(record.standard_refs);
   return record;
 }
 
@@ -807,7 +810,7 @@ app.get('/api/projects/:code/records', async (req, res) => {
 // 新增记录（每次提交一条），可选关联本项目的一个 techexcel 任务
 app.post('/api/records', async (req, res) => {
   const user = await withUser(req, res); if (!user) return;
-  const { projectCode, section, content = '', images = [], type = 'product_feature', taskId = null, tags = [] } = req.body || {};
+  const { projectCode, section, content = '', images = [], type = 'product_feature', taskId = null, tags = [], standardRefs = [] } = req.body || {};
   const ctx = withProject(user, projectCode, res); if (!ctx) return;
   if (!SECTION_KEYS.includes(section)) return fail(res, 400, '未知板块');
   if (!RECORD_TYPE_KEYS.includes(type)) return fail(res, 400, '未知记录种类');
@@ -826,17 +829,18 @@ app.post('/api/records', async (req, res) => {
   try {
     const task = resolveTask(ctx.project.code, taskId);
     const cleanTags = normalizeTags(tags);
+    const cleanStandardRefs = normalizeStandardRefs(standardRefs);
     const cleanImages = prepareRecordImages(user, images);
     const text = validateRecordContent(content, cleanImages);
     const t = now();
     const info = db.prepare(`INSERT INTO records
-      (project_code, section, type, content, images, author_id, author_name, created_at, updated_at, task_id, source, tags)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'web', ?)`)
-      .run(ctx.project.code, section, type, text, JSON.stringify(cleanImages), user.id, user.name, t, t, task ? task.techexcel_bug_id : null, JSON.stringify(cleanTags));
+      (project_code, section, type, content, images, author_id, author_name, created_at, updated_at, task_id, source, tags, standard_refs)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'web', ?, ?)`)
+      .run(ctx.project.code, section, type, text, JSON.stringify(cleanImages), user.id, user.name, t, t, task ? task.techexcel_bug_id : null, JSON.stringify(cleanTags), JSON.stringify(cleanStandardRefs));
     const recordId = Number(info.lastInsertRowid);
     bindRecordImages(recordId, cleanImages);
     saveIdempotency(req, user, 'records.create', recordId);
-    writeAudit(user.id, 'record.create', 'record', recordId, { projectCode: ctx.project.code, section, type, taskId: task?.techexcel_bug_id || null, tags: cleanTags });
+    writeAudit(user.id, 'record.create', 'record', recordId, { projectCode: ctx.project.code, section, type, taskId: task?.techexcel_bug_id || null, tags: cleanTags, standardRefs: cleanStandardRefs });
     res.status(201).json(recordView(db.prepare('SELECT * FROM records WHERE id = ?').get(recordId)));
   } catch (e) { fail(res, 400, e.message); }
 });
@@ -854,15 +858,18 @@ app.put('/api/records/:id', async (req, res) => {
   if (!directWrite && !appendWrite) return fail(res, 403, '当前已无该板块写入权限');
   const featureKey = directWrite ? `record.${old.type}.write` : 'timeline.product_feature.append';
   if (!featureOrFail(user, ctx.project, featureKey, res)) return;
-  const { content = '', images = [], taskId, tags } = req.body || {};
+  const { content = '', images = [], taskId, tags, standardRefs } = req.body || {};
   try {
     const task = taskId === undefined ? { keep: true } : resolveTask(old.project_code, taskId);
     const cleanTags = tags === undefined ? JSON.parse(old.tags || '[]') : normalizeTags(tags);
+    const cleanStandardRefs = standardRefs === undefined
+      ? JSON.parse(old.standard_refs || '[]')
+      : normalizeStandardRefs(standardRefs, { allowRefs: JSON.parse(old.standard_refs || '[]') });
     const cleanImages = prepareRecordImages(user, images, old);
     const text = validateRecordContent(content, cleanImages);
     const nextTaskId = task === null ? null : (task.keep ? old.task_id : task.techexcel_bug_id);
-    db.prepare('UPDATE records SET content = ?, images = ?, updated_at = ?, task_id = ?, tags = ? WHERE id = ?')
-      .run(text, JSON.stringify(cleanImages), now(), nextTaskId, JSON.stringify(cleanTags), id);
+    db.prepare('UPDATE records SET content = ?, images = ?, updated_at = ?, task_id = ?, tags = ?, standard_refs = ? WHERE id = ?')
+      .run(text, JSON.stringify(cleanImages), now(), nextTaskId, JSON.stringify(cleanTags), JSON.stringify(cleanStandardRefs), id);
     bindRecordImages(id, cleanImages);
     const oldImages = JSON.parse(old.images || '[]');
     deleteImages(oldImages.filter(url => !cleanImages.includes(url)));
@@ -1044,6 +1051,9 @@ app.post('/api/reports/generate', async (req, res) => {
 });
 
 // 生产模式：由后端托管前端构建产物
+registerStandardRoutes(app, { withUser, withAdmin, fail, writeAudit });
+registerConclusionRoutes(app, { withUser, withProject, fail, writeAudit, featureEnabled });
+
 const DIST = path.join(ROOT, 'web', 'dist');
 if (fs.existsSync(DIST)) {
   app.use(express.static(DIST));

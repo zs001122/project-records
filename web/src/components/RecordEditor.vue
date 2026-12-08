@@ -1,6 +1,7 @@
 <script setup>
 import { ref, watch, onMounted, onBeforeUnmount } from 'vue';
 import { api } from '../api.js';
+import StandardRefPicker from './StandardRefPicker.vue';
 
 const props = defineProps({
   projectCode: String,
@@ -13,6 +14,8 @@ const emit = defineEmits(['saved', 'cancel']);
 const text = ref(props.initial?.content || '');
 const type = ref(props.initial?.type || 'product_feature');
 const tagsText = ref((props.initial?.tags || []).join('、'));
+const standardRefs = ref([...(props.initial?.standard_refs || [])]);
+const standardRefDetails = ref([...(props.initial?.standard_ref_details || [])]);
 const images = ref([...(props.initial?.images || [])]);
 const pending = ref({});
 const mode = ref('edit');
@@ -48,6 +51,8 @@ watch(() => props.initial, (v) => {
   text.value = v?.content || '';
   type.value = v?.type || 'product_feature';
   tagsText.value = (v?.tags || []).join('、');
+  standardRefs.value = [...(v?.standard_refs || [])];
+  standardRefDetails.value = [...(v?.standard_ref_details || [])];
   images.value = [...(v?.images || [])];
   pending.value = {};
   saved.value = false;
@@ -139,6 +144,7 @@ async function save() {
       images: images.value,
       type: type.value,
       tags: tagsText.value.split(/[、,，;；]/).map(tag => tag.trim()).filter(Boolean),
+      standardRefs: standardRefs.value,
       taskId: taskId.value || null
     };
     if (props.initial?.id) await api.editRecord(props.initial.id, body);
@@ -223,6 +229,7 @@ async function save() {
       </select>
       <small class="muted">{{ taskLoading ? '任务加载中…' : `可选任务 ${tasks.length} 条` }}</small>
     </div>
+    <StandardRefPicker v-model="standardRefs" :initial-details="standardRefDetails" />
     <div class="editor-actions">
       <span class="muted">{{ images.length ? `已添加 ${images.length} 张截图` : '文字和图片至少填写一项' }}</span>
       <button class="btn btn-ghost" @click="cancel">取消</button>

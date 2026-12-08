@@ -186,6 +186,16 @@ function openTask(taskId) {
   taskFilters.sort = '';
   setTab('tasks');
 }
+const convertingRecordId = ref(null);
+async function createConclusion(record) {
+  if (convertingRecordId.value) return;
+  convertingRecordId.value = record.id;
+  try {
+    await api.conclusionFromRecord({ recordId: record.id });
+    toastSuccess('已生成结论文档并提交人工审核，审核通过后入库');
+  } catch (e) { toastError(e.message); }
+  finally { convertingRecordId.value = null; }
+}
 </script>
 
 <template>
@@ -291,9 +301,11 @@ function openTask(taskId) {
           :user="user"
           :section-label="sectionLabel"
           :editable="canWrite || canAppend"
+          :converting-id="convertingRecordId"
           @edit="startEdit"
           @delete="deleting = $event"
           @open-task="openTask"
+          @create-conclusion="createConclusion"
         />
         <UiPager
           :total="records.total"
