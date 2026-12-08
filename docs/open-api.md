@@ -230,6 +230,7 @@ curl -H "Authorization: Bearer $TOKEN" \
 | `PUT /api/admin/open-api/tokens/:id` | `status=active` 启用，`disabled` 停用 |
 | `POST /api/admin/dimensions/snapshots/run` | 强制重新生成指定日期的快照，默认当天 |
 | `GET /api/dimensions` | 维度定义和最新快照日期 |
+| `GET /api/dimensions/snapshots` | 登录用户/MCP 读取快照；普通成员只看所属项目级聚合，sys_admin 可看全局聚合 |
 
 创建令牌请求示例：
 

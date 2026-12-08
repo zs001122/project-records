@@ -70,15 +70,33 @@ export class PlatformClient {
 
   context() { return this.request('/api/context'); }
   dashboard() { return this.request('/api/dashboard'); }
-  records(projectCode, type = 'product_feature') {
-    return this.request(`/api/projects/${encodeURIComponent(projectCode)}/records`, { query: { type } });
+  records(projectCode, query = {}) {
+    const params = typeof query === 'string' ? { type: query } : query;
+    return this.request(`/api/projects/${encodeURIComponent(projectCode)}/records`, { query: params });
   }
-  createRecord({ projectCode, section, content }) {
+  createRecord(args) {
+    return this.createTypedRecord({ ...args, type: 'product_feature' });
+  }
+  createTypedRecord({ projectCode, section, content, type, tags = [], standardRefs = [], taskId = null }) {
     return this.request('/api/records', {
       method: 'POST', idempotency: true,
-      body: { projectCode, section, content, images: [], type: 'product_feature' }
+      body: { projectCode, section, content, images: [], type, tags, standardRefs, taskId }
     });
   }
+  tasks(projectCode, query = {}) { return this.request(`/api/projects/${encodeURIComponent(projectCode)}/tasks`, { query }); }
+  spreadLinks(projectCode) { return this.request(`/api/projects/${encodeURIComponent(projectCode)}/spread-links`); }
+  standards(query = {}) { return this.request('/api/standards', { query }); }
+  standard(code, version = '') { return this.request(`/api/standards/${encodeURIComponent(code)}`, { query: { version } }); }
+  conclusionDocs(query = {}) { return this.request('/api/conclusion-docs', { query }); }
+  conclusionDoc(id) { return this.request(`/api/conclusion-docs/${encodeURIComponent(id)}`); }
+  createConclusionDoc(body) { return this.request('/api/conclusion-docs', { method: 'POST', body }); }
+  conclusionFromReport(reportId) { return this.request('/api/conclusion-docs/from-report', { method: 'POST', body: { reportId } }); }
+  conclusionFromRecord(recordId) { return this.request('/api/conclusion-docs/from-record', { method: 'POST', body: { recordId } }); }
+  reviewConclusion(id, decision, note = '') {
+    return this.request(`/api/conclusion-docs/${encodeURIComponent(id)}/review`, { method: 'PUT', body: { decision, note } });
+  }
+  dimensions() { return this.request('/api/dimensions'); }
+  dimensionSnapshots(query = {}) { return this.request('/api/dimensions/snapshots', { query }); }
   reports(projectCode) { return this.request('/api/reports', { query: { projectCode } }); }
   report(id) { return this.request(`/api/reports/${encodeURIComponent(id)}`); }
   generateReport(projectCode) {

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { db, getProjects, getProject, now } from './db.js';
+import { projectPermissions } from './permissions.js';
 import { DIMENSIONS, latestSnapshotDate } from './dimensions.js';
 import { runDailyDimensionSnapshots } from './jobs.js';
 import { standardView } from './standards.js';
@@ -88,7 +89,7 @@ function publicDimension(dimension) {
   return { ...rest, sourceKey: hash(`techexcel:${sourceName}`).slice(0, 16) };
 }
 
-export function registerOpenApiRoutes(app, { withUser, withAdmin, fail: appFail, writeAudit }) {
+export function registerOpenApiRoutes(app, { withUser, withAdmin, withProject, fail: appFail, writeAudit }) {
   app.use('/api/open/v1', (req, res, next) => { req.writeAudit = writeAudit; next(); });
   // 开放接口令牌可突破单项目角色读取数据，因此管理权限严格限定 sys_admin。
   const withOpenApiAdmin = async (req, res) => {
@@ -100,6 +101,23 @@ export function registerOpenApiRoutes(app, { withUser, withAdmin, fail: appFail,
   app.get('/api/dimensions', async (req, res) => {
     const user = await withUser(req, res); if (!user) return;
     res.json({ dimensions: DIMENSIONS, latestSnapshotDate: latestSnapshotDate() });
+  });
+  // 登录用户读取维度快照：全局聚合仅 sys_admin 可见，普通成员只读其项目级数据（供 MCP 使用）。
+  app.get('/api/dimensions/snapshots', async (req, res) => {
+    const user = await withUser(req, res); if (!user) return;
+    const projectCode = String(req.query.projectCode || '').trim();
+    if (projectCode) { const ctx = withProject(user, projectCode, res); if (!ctx) return; }
+    const allowedCodes = user.isAdmin ? null : new Set(getProjects().filter(project => projectPermissions(user, project).canAccess).map(project => project.code));
+    const date = String(req.query.date || latestSnapshotDate() || '');
+    const kind = String(req.query.dimension || '');
+    let rows = db.prepare('SELECT * FROM dimension_snapshots WHERE snapshot_date = ? ORDER BY dimension, metric').all(date)
+      .map(row => ({ ...row, parsed: parse(row.dimension) }));
+    rows = rows.filter(row => {
+      if (projectCode) return row.parsed.projectCode === projectCode;
+      return user.isAdmin || (row.parsed.projectCode && allowedCodes.has(row.parsed.projectCode));
+    });
+    if (kind) rows = rows.filter(row => dimensionKind(row.parsed) === kind);
+    res.json({ date, items: rows.map(row => ({ dimension: publicDimension(row.parsed), dimensionType: dimensionKind(row.parsed), metric: row.metric, value: row.value })), total: rows.length });
   });
 
   app.get('/api/admin/open-api/tokens', async (req, res) => {

@@ -1,5 +1,15 @@
 # 改动记录
 
+## 2026-12-09 核心模块 MCP 同步预留（KB-70、R-11）
+
+- MCP 工具从 18 个扩展到 31 个，stdio 与 Streamable HTTP 共用注册表；个人 Bearer 令牌、项目角色、资源归属和功能开关语义不变。
+- `project_records_list` 支持六类记录与板块/任务/标签/关键词/时间筛选；新增 `record_create`，支持标签、关联任务和 `标准编码@版本:条款号` 引用。
+- 新增 techexcel 任务、表格链接、评审标准检索与版本条款读取工具，任务保持只读。
+- 新增结论文档查询、手工提交、AI 报告/评审记录转换和审核工具；转换结果统一待审核，审核要求 `confirmed: true`，不提供直接入库工具。
+- 新增维度定义与快照工具；`GET /api/dimensions/snapshots` 供登录用户和 MCP 使用，普通成员只读所属项目级聚合，源负责人姓名以匿名键脱敏。
+- 更新 `.codebuddy/skills/project-records-assistant/` 技能说明和完整工具参考；需求登记新增 N-13/R-11，开发计划新增 KB-70。
+- `tests/mcp.mjs` 覆盖 31 个工具及核心模块权限，`tests/mcp-http.mjs` 覆盖远程 Bearer 与工具注册；`npm test` 已纳入 `test:mcp`。
+
 ## 2026-12-09 GVS 知识库第一阶段（优先级 4、5）：维度快照、开放接口与检索看板
 
 ### KB-30/31 维度定义与每日快照

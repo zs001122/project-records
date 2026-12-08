@@ -6,6 +6,14 @@ import { z } from 'zod';
 import { PlatformClient, PlatformError } from './platform-client.js';
 
 const projectCode = z.string().trim().min(1).max(64).regex(/^[A-Za-z0-9._-]+$/).describe('项目编码，例如 DEMO-001');
+const RECORD_TYPES = ['product_feature', 'decision', 'issue', 'test_result', 'review_note', 'change_note'];
+const recordType = z.enum([...RECORD_TYPES, 'knowledge_experience', 'all']).optional();
+const docType = z.enum(['risk_report', 'review_summary', 'project_retro', 'custom']);
+const dimensionType = z.enum(['project', 'section', 'type', 'task', 'assignee', 'time', 'tag']).optional();
+const page = {
+  page: z.number().int().min(1).optional(),
+  pageSize: z.number().int().min(1).max(100).optional()
+};
 const confirmed = z.literal(true).describe('确认执行写操作；仅在用户明确同意当前参数后设为 true');
 const owners = z.record(z.string(), z.object({ id: z.string().min(1), name: z.string().min(1) }))
   .describe('完整负责人映射，键为 software/hardware/structure/id/manager/product');
@@ -16,7 +24,7 @@ const excerpt = (value, max) => {
 };
 
 export function createPlatformMcpServer(client = new PlatformClient()) {
-  const server = new McpServer({ name: 'project-records-assistant', version: '1.0.0' });
+  const server = new McpServer({ name: 'project-records-assistant', version: '1.1.0' });
   const register = (name, options, handler) => {
     server.registerTool(name, options, async args => {
       try {
@@ -42,23 +50,34 @@ export function createPlatformMcpServer(client = new PlatformClient()) {
   }, () => client.dashboard());
 
   register('project_records_list', {
-    title: '查询项目产品特征',
-    description: '查询当前身份可见的项目记录。普通板块负责人只会获得本人记录；可按记录 ID 获取单条，或限制返回条数和内容长度。',
+    title: '查询项目研发过程记录',
+    description: '查询当前身份可见的六类记录。支持类型、板块、任务、标签、关键词和时间筛选；普通板块负责人只会获得本人记录。',
     inputSchema: {
       projectCode,
-      type: z.enum(['product_feature', 'knowledge_experience']).optional(),
+      type: recordType,
+      section: z.enum(['software', 'hardware', 'structure', 'id', 'manager', 'product']).optional(),
+      taskId: z.string().trim().max(40).optional(),
+      tag: z.string().trim().max(20).optional(),
+      q: z.string().trim().max(200).optional(),
+      from: z.string().date().optional(),
+      to: z.string().date().optional(),
       recordId: z.number().int().positive().optional(),
       limit: z.number().int().min(1).max(100).optional(),
       contentMaxLength: z.number().int().min(0).max(20000).optional()
     }
   }, async args => {
-    const data = await client.records(args.projectCode, args.type);
+    const query = {
+      type: args.recordId ? 'all' : (args.type || 'product_feature'),
+      section: args.section, taskId: args.taskId, tag: args.tag, q: args.q,
+      from: args.from, to: args.to, order: 'desc', pageSize: args.recordId ? 100 : (args.limit || 20)
+    };
+    const data = await client.records(args.projectCode, query);
     const all = data.records || [];
-    const selected = args.recordId ? all.filter(item => item.id === args.recordId) : all.slice(-(args.limit || 20)).reverse();
+    const selected = args.recordId ? all.filter(item => item.id === args.recordId) : all;
     const max = args.contentMaxLength ?? 1000;
     return {
       ...data,
-      totalVisible: all.length,
+      totalVisible: data.total ?? all.length,
       returned: selected.length,
       records: selected.map(record => ({ ...record, ...excerpt(record.content, max) }))
     };
@@ -69,6 +88,22 @@ export function createPlatformMcpServer(client = new PlatformClient()) {
     description: '向指定项目板块提交一条文字产品特征。后端校验板块归属和填写开关；自动使用幂等键。',
     inputSchema: { projectCode, section: z.enum(['software', 'hardware', 'structure', 'id', 'manager', 'product']), content: z.string().trim().min(1).max(20000), confirmed }
   }, args => client.createRecord(args));
+
+  register('record_create', {
+    title: '提交六类研发过程记录',
+    description: '提交产品特征、设计决策、问题与处理、测试结果、评审结论或设计变更；支持标签、关联任务和标准条款引用，后端校验类型开关与板块权限。',
+    inputSchema: {
+      projectCode,
+      section: z.enum(['software', 'hardware', 'structure', 'id', 'manager', 'product']),
+      type: z.enum(RECORD_TYPES),
+      content: z.string().trim().min(1).max(20000),
+      tags: z.array(z.string().trim().min(1).max(20)).max(10).optional(),
+      taskId: z.string().trim().max(40).nullable().optional(),
+      standardRefs: z.array(z.string().trim().regex(/^[^\s@]+@[^\s@:]+:[^\s@:]+$/)).max(20).optional()
+        .describe('标准条款引用，格式 标准编码@版本:条款号，例如 HW-SCH@V1.0:2.1'),
+      confirmed
+    }
+  }, args => client.createTypedRecord(args));
 
   register('project_reports_list', {
     title: '查询项目报告列表',
@@ -94,6 +129,121 @@ export function createPlatformMcpServer(client = new PlatformClient()) {
     description: '基于项目当前产品特征生成风险报告；需要报告生成权限，自动使用幂等键。',
     inputSchema: { projectCode, confirmed }
   }, args => client.generateReport(args.projectCode));
+
+  register('project_tasks_list', {
+    title: '查询项目 techexcel 任务',
+    description: '读取项目任务只读镜像，支持状态、负责人、关键词、排序和分页；不能通过 MCP 修改任务。',
+    inputSchema: {
+      projectCode,
+      status: z.string().trim().max(40).optional(),
+      assignee: z.string().trim().max(64).optional(),
+      q: z.string().trim().max(200).optional(),
+      sort: z.enum(['title', 'status', 'plan_end', 'actual_end', 'spent_hours', 'est_hours', 'techexcel_bug_id']).optional(),
+      dir: z.enum(['asc', 'desc']).optional(),
+      ...page
+    }
+  }, args => client.tasks(args.projectCode, args));
+
+  register('project_spread_links_list', {
+    title: '查询项目滚动跟进表格链接',
+    description: '查询项目登记的共享表格名称、链接、负责人和备注；平台不读取表格内容。',
+    inputSchema: { projectCode }
+  }, args => client.spreadLinks(args.projectCode));
+
+  register('standards_list', {
+    title: '检索评审标准',
+    description: '按编码、名称、分类或条款内容检索启用中的评审标准，返回当前版本和条款数量。',
+    inputSchema: {
+      q: z.string().trim().max(200).optional(),
+      category: z.string().trim().max(100).optional()
+    }
+  }, args => client.standards(args));
+
+  register('standard_get', {
+    title: '读取标准版本与条款',
+    description: '读取指定标准的版本清单和条款正文；version 为空时使用当前版本，历史版本条款也可回查。',
+    inputSchema: {
+      code: z.string().trim().min(1).max(64),
+      version: z.string().trim().max(32).optional()
+    }
+  }, args => client.standard(args.code, args.version));
+
+  register('conclusion_docs_list', {
+    title: '查询结论文档',
+    description: '查询已入库文档、我提交的文档或待我审核的文档；公共入库范围不含待审核和驳回内容。',
+    inputSchema: {
+      scope: z.enum(['archived', 'mine', 'review']).optional(),
+      projectCode: projectCode.optional(),
+      docType: docType.optional(),
+      tag: z.string().trim().max(20).optional(),
+      q: z.string().trim().max(200).optional(),
+      contentMaxLength: z.number().int().min(0).max(50000).optional(),
+      ...page
+    }
+  }, async args => {
+    const data = await client.conclusionDocs(args);
+    const max = args.contentMaxLength ?? 1000;
+    return { ...data, docs: (data.docs || []).map(doc => ({ ...doc, ...excerpt(doc.content, max) })) };
+  });
+
+  register('conclusion_doc_get', {
+    title: '读取结论文档详情',
+    description: '按 ID 读取结论文档全文、来源、状态和审核信息；仅返回当前身份可见的文档。',
+    inputSchema: { id: z.number().int().positive() }
+  }, args => client.conclusionDoc(args.id));
+
+  register('conclusion_create', {
+    title: '手工提交结论文档',
+    description: '手工编写并提交结论文档，新文档一律待审核，不会直接入库。',
+    inputSchema: {
+      projectCode,
+      docType,
+      title: z.string().trim().min(1).max(200),
+      content: z.string().trim().min(1).max(50000),
+      section: z.enum(['software', 'hardware', 'structure', 'id', 'manager', 'product']).optional(),
+      tags: z.array(z.string().trim().min(1).max(20)).max(10).optional(),
+      confirmed
+    }
+  }, args => client.createConclusionDoc(args));
+
+  register('conclusion_from_report', {
+    title: '从风险报告生成结论文档',
+    description: '把当前身份可读的 AI 风险报告转为待审核结论文档，保留报告来源；重复调用不会产生重复文档。',
+    inputSchema: { reportId: z.number().int().positive(), confirmed }
+  }, args => client.conclusionFromReport(args.reportId));
+
+  register('conclusion_from_record', {
+    title: '从评审记录生成结论文档',
+    description: '把当前身份可读的评审结论记录转为待审核结论文档，保留记录来源和标准引用；重复调用不会产生重复文档。',
+    inputSchema: { recordId: z.number().int().positive(), confirmed }
+  }, args => client.conclusionFromRecord(args.recordId));
+
+  register('conclusion_review', {
+    title: '审核结论文档',
+    description: '项目经理、产品经理或系统管理员审核待审核文档；approve 入库，reject 必须填写审核意见。',
+    inputSchema: {
+      id: z.number().int().positive(),
+      decision: z.enum(['approve', 'reject']),
+      note: z.string().trim().max(1000).optional(),
+      confirmed
+    }
+  }, args => client.reviewConclusion(args.id, args.decision, args.note));
+
+  register('dimensions_get', {
+    title: '获取维度定义',
+    description: '获取项目、板块、类型、任务、负责人、时间、标签七类维度定义和最新快照日期。',
+    inputSchema: {}
+  }, () => client.dimensions());
+
+  register('dimension_snapshots_list', {
+    title: '查询每日维度快照',
+    description: '查询权限范围内的每日维度统计；普通成员只读所属项目的项目级聚合，管理员可读取全局聚合。',
+    inputSchema: {
+      projectCode: projectCode.optional(),
+      dimension: dimensionType,
+      date: z.string().date().optional()
+    }
+  }, args => client.dimensionSnapshots(args));
 
   register('admin_users_list', {
     title: '查询平台用户',

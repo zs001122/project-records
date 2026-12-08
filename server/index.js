@@ -1070,7 +1070,7 @@ app.post('/api/reports/generate', async (req, res) => {
 // 生产模式：由后端托管前端构建产物
 registerStandardRoutes(app, { withUser, withAdmin, fail, writeAudit });
 registerConclusionRoutes(app, { withUser, withProject, fail, writeAudit, featureEnabled });
-registerOpenApiRoutes(app, { withUser, withAdmin, fail, writeAudit });
+registerOpenApiRoutes(app, { withUser, withAdmin, withProject, fail, writeAudit });
 
 const DIST = path.join(ROOT, 'web', 'dist');
 if (fs.existsSync(DIST)) {

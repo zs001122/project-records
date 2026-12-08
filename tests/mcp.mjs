@@ -26,6 +26,11 @@ const owners = {
 db.prepare('INSERT INTO projects(code, name, owners) VALUES (?, ?, ?)').run('MCP-001', 'MCP 权限测试', JSON.stringify(owners));
 db.prepare("INSERT INTO records(project_code, section, type, content, images, author_id, author_name, created_at, updated_at) VALUES ('MCP-001', 'software', 'product_feature', '经理记录', '[]', 'manager', '项目经理', ?, ?)").run(timestamp, timestamp);
 db.prepare("INSERT INTO records(project_code, section, type, content, images, author_id, author_name, created_at, updated_at) VALUES ('MCP-001', 'software', 'product_feature', '软件本人记录', '[]', 'software', '软件负责人', ?, ?)").run(timestamp, timestamp);
+db.prepare("INSERT INTO tasks(project_code, techexcel_bug_id, title, category, status, assignee_ids, assignee_names, synced_at) VALUES ('MCP-001', '101', '数据中心设计', '项目任务', '任务执行中', '[\"software\"]', '[\"软件负责人\"]', ?)").run(timestamp);
+db.prepare("INSERT INTO spread_links(project_code, name, url, owner_id, note, created_by, created_at, updated_at) VALUES ('MCP-001', '问题滚动表', 'https://docs.example.com/mcp', 'manager', '每周更新', 'manager', ?, ?)").run(timestamp, timestamp);
+db.prepare("INSERT INTO standards(code, name, category, current_version, created_by, created_at, updated_at) VALUES ('HW-SCH', '硬件原理图设计规范', '硬件', 'V1.0', 'admin', ?, ?)").run(timestamp, timestamp);
+db.prepare("INSERT INTO standard_versions(standard_code, version, created_by, created_at) VALUES ('HW-SCH', 'V1.0', 'admin', ?)").run(timestamp);
+db.prepare("INSERT INTO standard_clauses(standard_code, version, clause_no, title, content, sort_order, created_at, updated_at) VALUES ('HW-SCH', 'V1.0', '2.1', '电源入口保护', '电源入口应设置保护。', 10, ?, ?)").run(timestamp, timestamp);
 db.prepare("INSERT INTO meta(key, value) VALUES ('local_users_migrated_v1', ?)").run(timestamp);
 db.close();
 
@@ -68,7 +73,7 @@ try {
 
   const software = await connect('software');
   const tools = await software.listTools();
-  assert.equal(tools.tools.length, 18);
+  assert.equal(tools.tools.length, 31);
   const workspace = result(await software.callTool({ name: 'workspace_get', arguments: {} }));
   assert.equal(workspace.user.id, 'software');
   assert.equal(workspace.projects[0].writable[0], 'software');
@@ -82,6 +87,49 @@ try {
     arguments: { projectCode: 'MCP-001', section: 'software', content: '通过 MCP 提交的软件特征', confirmed: true }
   }));
   assert.ok(created.id);
+
+  const tasks = result(await software.callTool({ name: 'project_tasks_list', arguments: { projectCode: 'MCP-001', status: '任务执行中' } }));
+  assert.equal(tasks.total, 1);
+  const links = result(await software.callTool({ name: 'project_spread_links_list', arguments: { projectCode: 'MCP-001' } }));
+  assert.equal(links.links.length, 1);
+  const standards = result(await software.callTool({ name: 'standards_list', arguments: { q: '电源' } }));
+  assert.equal(standards.total, 1);
+  const standard = result(await software.callTool({ name: 'standard_get', arguments: { code: 'HW-SCH', version: 'V1.0' } }));
+  assert.equal(standard.clauses[0].clauseNo, '2.1');
+
+  const reviewRecord = result(await software.callTool({
+    name: 'record_create',
+    arguments: {
+      projectCode: 'MCP-001', section: 'software', type: 'review_note',
+      content: '原理图评审通过，需补充测试证据。', tags: ['MCP', '评审'], taskId: '101',
+      standardRefs: ['HW-SCH@V1.0:2.1'], confirmed: true
+    }
+  }));
+  assert.equal(reviewRecord.type, 'review_note');
+  assert.equal(reviewRecord.standard_ref_details[0].clauseNo, '2.1');
+  const reviewRecords = result(await software.callTool({ name: 'project_records_list', arguments: { projectCode: 'MCP-001', type: 'review_note', tag: 'MCP' } }));
+  assert.equal(reviewRecords.totalVisible, 1);
+
+  const pendingDoc = result(await software.callTool({ name: 'conclusion_from_record', arguments: { recordId: reviewRecord.id, confirmed: true } }));
+  assert.equal(pendingDoc.status, 'pending_review');
+  const duplicateDoc = result(await software.callTool({ name: 'conclusion_from_record', arguments: { recordId: reviewRecord.id, confirmed: true } }));
+  assert.equal(duplicateDoc.id, pendingDoc.id);
+  assert.equal((await software.callTool({ name: 'conclusion_review', arguments: { id: pendingDoc.id, decision: 'approve', confirmed: true } })).isError, true);
+  const manager = await connect('manager');
+  const approvedDoc = result(await manager.callTool({ name: 'conclusion_review', arguments: { id: pendingDoc.id, decision: 'approve', note: '依据完整', confirmed: true } }));
+  assert.equal(approvedDoc.status, 'archived');
+  const archivedDocs = result(await software.callTool({ name: 'conclusion_docs_list', arguments: { scope: 'archived', projectCode: 'MCP-001' } }));
+  assert.equal(archivedDocs.total, 1);
+  const report = result(await manager.callTool({ name: 'report_generate', arguments: { projectCode: 'MCP-001', confirmed: true } }));
+  const reportDoc = result(await manager.callTool({ name: 'conclusion_from_report', arguments: { reportId: report.id, confirmed: true } }));
+  assert.equal(reportDoc.status, 'pending_review');
+
+  await fetch(`${BASE}/api/admin/dimensions/snapshots/run`, { method: 'POST', headers: { 'X-Userid': 'admin', 'Content-Type': 'application/json' }, body: '{}' });
+  const dimensionDefs = result(await software.callTool({ name: 'dimensions_get', arguments: {} }));
+  assert.equal(dimensionDefs.dimensions.length, 7);
+  const snapshots = result(await software.callTool({ name: 'dimension_snapshots_list', arguments: { projectCode: 'MCP-001', dimension: 'tag' } }));
+  assert.ok(snapshots.items.some(item => item.dimension.tag === 'MCP'));
+  assert.ok(snapshots.items.every(item => item.dimension.projectCode === 'MCP-001'));
 
   const denied = await software.callTool({ name: 'admin_users_list', arguments: {} });
   assert.equal(denied.isError, true);
@@ -105,9 +153,9 @@ try {
   assert.match(blocked.content[0].text, /功能未开放|权限/);
 
   const dashboard = result(await admin.callTool({ name: 'dashboard_get', arguments: {} }));
-  assert.equal(dashboard.totals.records, 3);
+  assert.equal(dashboard.totals.records, 4);
   assert.equal(dashboard.totals.projects, 1);
-  console.log('MCP 集成测试通过：18 个工具已注册；成员身份、记录可见范围、提交、管理员查询、功能开关和看板权限均符合预期。');
+  console.log('MCP 集成测试通过：31 个工具已注册；六类记录、任务、标准、结论文档审核、表格链接、维度快照与权限均符合预期。');
 } catch (error) {
   console.error(logs);
   throw error;

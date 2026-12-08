@@ -20,11 +20,24 @@
 | --- | --- | --- |
 | `workspace_get` | 当前身份、可见项目、权限与功能 | 无 |
 | `dashboard_get` | 权限范围内的看板统计 | 无 |
-| `project_records_list` | 可见记录、单条记录或摘要 | `projectCode`、可选 `recordId/limit/contentMaxLength` |
+| `project_records_list` | 六类可见记录、筛选、单条记录或摘要 | `projectCode`、可选 `type/section/taskId/tag/q/from/to/recordId/limit/contentMaxLength` |
 | `product_feature_create` | 提交文字产品特征 | `projectCode/section/content/confirmed` |
+| `record_create` | 提交六类记录，支持标签、任务和标准引用 | `projectCode/section/type/content`、可选 `tags/taskId/standardRefs`、`confirmed` |
 | `project_reports_list` | 报告元数据和摘要 | `projectCode`、可选 `limit` |
 | `report_get` | 单份完整报告 | `reportId` |
 | `report_generate` | 生成风险报告 | `projectCode/confirmed` |
+| `project_tasks_list` | 查询 techexcel 任务镜像 | `projectCode`、可选 `status/assignee/q/sort/dir/page/pageSize` |
+| `project_spread_links_list` | 查询滚动跟进表格链接 | `projectCode` |
+| `standards_list` | 检索启用中的标准 | 可选 `q/category` |
+| `standard_get` | 读取标准版本和条款 | `code`、可选 `version` |
+| `conclusion_docs_list` | 查询入库、本人提交或待审核文档 | 可选 `scope/projectCode/docType/tag/q/page/pageSize/contentMaxLength` |
+| `conclusion_doc_get` | 读取结论文档详情 | `id` |
+| `conclusion_create` | 手工提交待审核结论文档 | `projectCode/docType/title/content/confirmed`、可选 `section/tags` |
+| `conclusion_from_report` | 从风险报告生成待审核文档 | `reportId/confirmed` |
+| `conclusion_from_record` | 从评审记录生成待审核文档 | `recordId/confirmed` |
+| `conclusion_review` | 审核通过或驳回结论文档 | `id/decision/confirmed`、可选 `note`；驳回必填 |
+| `dimensions_get` | 七类维度定义和最新快照日期 | 无 |
+| `dimension_snapshots_list` | 权限范围内的每日维度快照 | 可选 `projectCode/dimension/date` |
 
 ## 管理员工具
 
@@ -64,6 +77,31 @@
 }
 ```
 
+提交一条引用标准条款的评审结论：
+
+```json
+{
+  "name":"record_create",
+  "arguments":{
+    "projectCode":"1A2601",
+    "section":"software",
+    "type":"review_note",
+    "content":"原理图评审通过，需补充电源保护测试证据。",
+    "tags":["评审","电源"],
+    "taskId":"83174",
+    "standardRefs":["HW-SCH@V1.0:2.1"],
+    "confirmed":true
+  }
+}
+```
+
+把评审记录转为待审核结论文档，再由有权限的角色审核：
+
+```json
+{"name":"conclusion_from_record","arguments":{"recordId":123,"confirmed":true}}
+{"name":"conclusion_review","arguments":{"id":45,"decision":"approve","note":"依据完整","confirmed":true}}
+```
+
 为项目关闭某用户的填写功能：
 
 ```json
@@ -89,4 +127,4 @@
 
 ## 测试
 
-使用 Node.js 22 执行 `npm run test:mcp`。测试会依次验证本地 stdio 和远程 Streamable HTTP 两种模式，覆盖 Bearer 认证、工具注册、成员可见范围、提交、管理员查询、功能开关和看板。测试使用隔离平台与临时 SQLite 数据库，结束后自动清理，不使用现网令牌或数据。
+使用 Node.js 22 执行 `npm run test:mcp`。测试会依次验证本地 stdio 和远程 Streamable HTTP 两种模式，共注册 31 个工具，覆盖 Bearer 认证、六类记录、任务、标准条款引用、结论文档转换与审核、表格链接、维度快照、成员可见范围、管理员权限和功能开关。测试使用隔离平台与临时 SQLite 数据库，结束后自动清理，不使用现网令牌或数据。
