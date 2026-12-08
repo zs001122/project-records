@@ -1,34 +1,44 @@
 <script setup>
-defineProps({ records: Array, user: Object, sectionLabel: Function, editable: { type: Boolean, default: false } });
-const emit = defineEmits(['edit', 'delete']);
-const date = (s) => new Date(s).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+import UiBadge from './ui/UiBadge.vue';
+import UserAvatar from './ui/UserAvatar.vue';
+import AppIcon from './ui/AppIcon.vue';
+import { recordTypeLabel, recordTypeTone } from '../domain/recordTypes.js';
+import { formatDateTime } from '../domain/format.js';
+
+defineProps({
+  records: { type: Array, default: () => [] },
+  user: { type: Object, required: true },
+  sectionLabel: { type: Function, required: true },
+  editable: Boolean
+});
+const emit = defineEmits(['edit', 'delete', 'open-task']);
 </script>
 
 <template>
-  <div class="timeline">
-    <div v-if="!records.length" class="empty-inline">暂无产品特征记录。</div>
-    <div v-for="r in records" :key="r.id" class="timeline-item">
-      <div class="timeline-dot"></div>
-      <div class="timeline-card">
-        <div class="record-meta">
-          <span class="tag tag-gray">{{ sectionLabel(r.section) }}</span>
-          <span v-if="r.task_id" class="tag tag-blue">任务 #{{ r.task_id }}</span>
-          <span v-if="r.task_title" class="muted">{{ r.task_title }}</span>
-          <strong>{{ r.author_name }}</strong>
-          <span class="muted">{{ date(r.created_at) }}</span>
-          <span v-if="r.updated_at !== r.created_at" class="muted">（已编辑）</span>
-          <span class="spacer"></span>
-          <template v-if="editable && r.author_id === user.id">
-            <button class="btn btn-mini" @click="emit('edit', r)">编辑</button>
-            <button class="btn btn-mini btn-danger" @click="emit('delete', r)">删除</button>
-          </template>
-          <span v-else class="tag tag-gray">只读</span>
-        </div>
-        <div class="record-content">{{ r.content || '（仅图片）' }}</div>
-        <div class="thumbs" v-if="r.images.length">
-          <a v-for="img in r.images" :key="img" :href="img" target="_blank"><img :src="img" alt="截图" /></a>
-        </div>
+  <div class="record-list">
+    <article v-for="record in records" :key="record.id" class="record-item">
+      <div class="record-item-head">
+        <UiBadge tone="gray">{{ sectionLabel(record.section) }}</UiBadge>
+        <UiBadge :tone="recordTypeTone(record.type)">{{ recordTypeLabel(record.type) }}</UiBadge>
+        <a v-if="record.task_id" class="task-link" href="#" @click.prevent="emit('open-task', record.task_id)">
+          <AppIcon name="task" :size="12" />
+          #{{ record.task_id }} {{ record.task_title }}
+        </a>
+        <span class="spacer"></span>
+        <UserAvatar :name="record.author_name" :size="22" />
+        <span>{{ record.author_name }}</span>
+        <span class="muted">{{ formatDateTime(record.created_at) }}</span>
+        <span v-if="record.updated_at !== record.created_at" class="muted">（已编辑）</span>
+        <template v-if="editable && record.author_id === user.id">
+          <button class="btn btn-mini" @click="emit('edit', record)"><AppIcon name="edit" :size="12" /> 编辑</button>
+          <button class="btn btn-mini btn-danger" @click="emit('delete', record)"><AppIcon name="trash" :size="12" /> 删除</button>
+        </template>
+        <UiBadge v-else tone="gray">只读</UiBadge>
       </div>
-    </div>
+      <div class="record-item-body">{{ record.content || '（仅图片）' }}</div>
+      <div v-if="record.images.length" class="thumbs">
+        <a v-for="img in record.images" :key="img" :href="img" target="_blank"><img :src="img" alt="截图" /></a>
+      </div>
+    </article>
   </div>
 </template>

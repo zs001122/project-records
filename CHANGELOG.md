@@ -1,5 +1,31 @@
 # 改动记录
 
+## 2026-12-08 前端 UI 重构：设计系统、路由、列表检索与看板增强
+
+### 设计系统与通用组件
+
+- 新增 `web/src/styles/tokens.css`（配色、字号、间距、圆角、阴影 token）与 `base.css`（表格、工具栏、分页、弹窗、徽章、头像、空态、骨架屏样式）。
+- 新增 `web/src/components/ui/`：`AppIcon`（内联 SVG 图标）、`UiTable`（排序/斑马纹/sticky 表头/骨架/空态）、`UiPager`、`UiToolbar`、`UiModal`、`UiToast`、`UiTabs`、`UiBadge`、`UiStatCard`、`UiSparkline`、`UiEmptyState`、`UserAvatar`。
+- 新增 `web/src/domain/`：`recordTypes.js`（记录类型注册表，供后续 KB-20 扩展）、`format.js`、`toast.js`；不引入 UI/图标/图表依赖。
+
+### 路由与骨架
+
+- 新增 `web/src/router.js`：hash 路由 `#/dashboard`、`#/projects`、`#/projects/:code?tab=`、`#/admin/:section`，支持刷新、分享、前进后退；登录用 `?userid=` 与 `silentSignin` 逻辑不变。
+- `App.vue` 改为路由驱动，侧栏导航 + 面包屑 + 用户区，移动端改为抽屉导航。
+
+### 页面
+
+- 项目工作台：新增 `GET /api/projects`（搜索、负责人/事业部筛选、排序、分页、权限裁剪），前端卡片/表格双视图 + 分页，新建与设置负责人改为弹窗。
+- 项目详情：`GET /api/projects/:code/records` 增加板块/任务/关键词/时间/排序/分页与 `mine`；`GET /api/projects/:code/tasks` 增加排序与负责人聚合。四个页签与路由 `tab` 同步，记录与任务列表统一工具栏 + 表格 + 分页，编辑器与删除确认改为弹窗。
+- 项目看板：`/api/dashboard` 追加任务状态分布、记录类型分布、任务总数与未完成任务数，支持 `range=7|30` 与 `projectCode`；前端改为 KPI 卡 + 趋势图 + 板块/任务分布 + 可排序项目活跃表 + 最新动态。
+- 管理端：改为左侧子导航（功能开关/业务角色/techexcel 导入）；techexcel 规则编辑改为分区表单（编码分类、部门桶、导入窗口、状态、负责人），保留高级 JSON。
+
+### 测试
+
+- 新增 `tests/ui-api.mjs`：项目搜索/分页/负责人筛选/权限、记录筛选排序分页与只看本人、任务排序与负责人聚合、看板聚合与时间范围。
+- `npm test` = 冒烟 + techexcel + UI 接口，全部通过；`npm run build` 通过。
+- 预览：records-preview 容器（3411）逐页核对看板、项目列表检索、项目任务排序分页、时间轴筛选、记录编辑弹窗、管理端规则保存（版本 v1 → v2）。
+
 ## 2026-12-08 GVS 知识库第一阶段（优先级 1）：techexcel 项目与任务导入
 
 ### 拉取与处理层（`server/techexcel/`）

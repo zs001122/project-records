@@ -236,6 +236,8 @@ app.get('/api/context', async (req, res) => {
 // 项目看板：统计范围与当前用户的项目、记录和报告可见权限一致
 app.get('/api/dashboard', async (req, res) => {
   const user = await withUser(req, res); if (!user) return;
+  const range = Number(req.query.range) === 30 ? 30 : 7;
+  const onlyCode = String(req.query.projectCode || '').trim();
   const allRecords = db.prepare("SELECT * FROM records WHERE type = 'product_feature' ORDER BY created_at DESC").all().map(rowToRecord);
   const allReports = db.prepare('SELECT id, project_code, created_at FROM reports').all();
   const projectStats = [];
@@ -243,6 +245,7 @@ app.get('/api/dashboard', async (req, res) => {
   let reportCount = 0;
 
   for (const project of getProjects()) {
+    if (onlyCode && project.code !== onlyCode) continue;
     const perm = projectPermissions(user, project);
     if (!perm.canAccess) continue;
     const canAll = perm.canViewAll && featureEnabled(user, project, 'timeline.product_feature.read.all');
@@ -273,11 +276,35 @@ app.get('/api/dashboard', async (req, res) => {
     count: visibleRecords.filter(record => record.section === section.key).length
   }));
   const trend = [];
-  for (let offset = 6; offset >= 0; offset--) {
+  for (let offset = range - 1; offset >= 0; offset--) {
     const date = new Date(Date.now() - offset * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
     trend.push({ date, count: visibleRecords.filter(record => record.created_at.slice(0, 10) === date).length });
   }
   projectStats.sort((a, b) => String(b.lastRecordAt || '').localeCompare(String(a.lastRecordAt || '')) || a.code.localeCompare(b.code));
+
+  // 任务聚合（techexcel 只读镜像）与记录类型分布，范围与可见项目一致
+  const accessibleCodes = new Set(projectStats.map(item => item.code));
+  const taskStatusMap = new Map();
+  const taskCountByProject = new Map();
+  let taskTotal = 0;
+  let openTaskTotal = 0;
+  for (const row of db.prepare(`SELECT project_code, status, COUNT(*) AS count,
+      SUM(CASE WHEN actual_end IS NULL THEN 1 ELSE 0 END) AS open FROM tasks GROUP BY project_code, status`).all()) {
+    if (!accessibleCodes.has(row.project_code)) continue;
+    taskStatusMap.set(row.status, (taskStatusMap.get(row.status) || 0) + row.count);
+    taskCountByProject.set(row.project_code, (taskCountByProject.get(row.project_code) || 0) + row.count);
+    taskTotal += row.count;
+    openTaskTotal += row.open;
+  }
+  for (const item of projectStats) item.taskCount = taskCountByProject.get(item.code) || 0;
+  const taskStatusDistribution = [...taskStatusMap.entries()]
+    .map(([status, count]) => ({ status, count }))
+    .sort((a, b) => b.count - a.count);
+  const recordTypeMap = new Map();
+  for (const record of visibleRecords) recordTypeMap.set(record.type, (recordTypeMap.get(record.type) || 0) + 1);
+  const recordTypeDistribution = [...recordTypeMap.entries()]
+    .map(([type, count]) => ({ type, count }))
+    .sort((a, b) => b.count - a.count);
   const recentRecords = [...visibleRecords]
     .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
     .slice(0, 6)
@@ -297,15 +324,20 @@ app.get('/api/dashboard', async (req, res) => {
 
   res.json({
     generatedAt: now(),
+    range,
     scopeNote: user.isAdmin ? '按全部项目及可见记录统计' : '按你归属的项目和当前可见记录统计',
     totals: {
       projects: projectStats.length,
       activeProjects: projectStats.filter(project => project.recordCount > 0).length,
       records: visibleRecords.length,
       reports: reportCount,
-      contributors: new Set(visibleRecords.map(record => record.author_id)).size
+      contributors: new Set(visibleRecords.map(record => record.author_id)).size,
+      tasks: taskTotal,
+      openTasks: openTaskTotal
     },
     sectionDistribution,
+    recordTypeDistribution,
+    taskStatusDistribution,
     trend,
     projects: projectStats,
     recentRecords
@@ -593,6 +625,35 @@ app.get('/api/projects/:code/tasks', async (req, res) => {
     else statuses.push({ status: task.status, count: 1 });
   }
   statuses.sort((a, b) => b.count - a.count);
+
+  // 负责人筛选项：用平台用户显示名，未匹配的保留 techexcel 姓名
+  const userNames = new Map(db.prepare('SELECT id, display_name FROM local_users').all().map(row => [row.id, row.display_name]));
+  const facetMap = new Map();
+  for (const task of rows) {
+    for (const id of task.assignee_ids) {
+      if (!facetMap.has(id)) facetMap.set(id, { id, name: userNames.get(id) || task.assignee_names[0] || id, count: 0 });
+      facetMap.get(id).count++;
+    }
+  }
+  const assignees = [...facetMap.values()].sort((a, b) => b.count - a.count || String(a.name).localeCompare(String(b.name), 'zh-Hans-CN'));
+
+  // 排序：默认未完成优先，其次计划完成时间与任务号；可选按标题/状态/工时排序
+  const sortKey = String(req.query.sort || '').trim();
+  const sortDir = String(req.query.dir || 'desc') === 'asc' ? 'asc' : 'desc';
+  const sorters = {
+    title: (a, b) => a.title.localeCompare(b.title, 'zh-Hans-CN'),
+    status: (a, b) => a.status.localeCompare(b.status, 'zh-Hans-CN'),
+    plan_end: (a, b) => String(a.plan_end || '').localeCompare(String(b.plan_end || '')),
+    actual_end: (a, b) => String(a.actual_end || '').localeCompare(String(b.actual_end || '')),
+    spent_hours: (a, b) => (a.spent_hours ?? -1) - (b.spent_hours ?? -1),
+    est_hours: (a, b) => (a.est_hours ?? -1) - (b.est_hours ?? -1),
+    techexcel_bug_id: (a, b) => Number(a.techexcel_bug_id) - Number(b.techexcel_bug_id)
+  };
+  if (sorters[sortKey]) {
+    const sorter = sorters[sortKey];
+    filtered.sort((a, b) => (sortDir === 'asc' ? 1 : -1) * sorter(a, b));
+  }
+
   const start = (page - 1) * pageSize;
   res.json({
     tasks: filtered.slice(start, start + pageSize),
@@ -600,11 +661,69 @@ app.get('/api/projects/:code/tasks', async (req, res) => {
     page,
     pageSize,
     statuses,
+    assignees,
     syncedAt: rows.reduce((latest, task) => (task.synced_at > latest ? task.synced_at : latest), '') || null
   });
 });
 
-// 记录列表：有全部时间轴资格看全部，否则只看自己
+// 项目列表：搜索、负责人/事业部筛选、排序与分页，权限范围与 /api/context 一致
+app.get('/api/projects', async (req, res) => {
+  const user = await withUser(req, res); if (!user) return;
+  const q = String(req.query.q || '').trim().toLowerCase();
+  const owner = String(req.query.owner || '').trim();
+  const businessUnit = String(req.query.businessUnit || '').trim();
+  const sort = String(req.query.sort || 'code');
+  const page = Math.max(1, Number(req.query.page) || 1);
+  const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize) || 24));
+
+  const taskStats = new Map();
+  for (const row of db.prepare(`SELECT project_code, COUNT(*) AS total,
+      SUM(CASE WHEN actual_end IS NULL THEN 1 ELSE 0 END) AS open FROM tasks GROUP BY project_code`).all()) {
+    taskStats.set(row.project_code, { total: row.total, open: row.open });
+  }
+  const lastRecords = new Map();
+  for (const row of db.prepare('SELECT project_code, MAX(created_at) AS last FROM records GROUP BY project_code').all()) {
+    lastRecords.set(row.project_code, row.last);
+  }
+
+  const businessUnits = new Set();
+  const items = [];
+  for (const project of getProjects()) {
+    const view = projectView(user, project);
+    if (!view.canAccess || !Object.values(view.features).some(Boolean)) continue;
+    if (project.business_unit) businessUnits.add(project.business_unit);
+    const stats = taskStats.get(project.code) || { total: 0, open: 0 };
+    items.push({
+      ...view,
+      taskCount: stats.total,
+      openTaskCount: stats.open,
+      lastRecordAt: lastRecords.get(project.code) || null
+    });
+  }
+  const filtered = items.filter(item => {
+    if (q && !`${item.code} ${item.name} ${item.techexcelName}`.toLowerCase().includes(q)) return false;
+    if (owner && !Object.values(item.owners || {}).some(o => o?.id === owner)) return false;
+    if (businessUnit && item.businessUnit !== businessUnit) return false;
+    return true;
+  });
+  const sorters = {
+    code: (a, b) => a.code.localeCompare(b.code),
+    name: (a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN'),
+    tasks: (a, b) => b.taskCount - a.taskCount || a.code.localeCompare(b.code),
+    recent: (a, b) => String(b.lastRecordAt || '').localeCompare(String(a.lastRecordAt || '')) || a.code.localeCompare(b.code)
+  };
+  filtered.sort(sorters[sort] || sorters.code);
+  const start = (page - 1) * pageSize;
+  res.json({
+    projects: filtered.slice(start, start + pageSize).map(({ canAccess, ...item }) => item),
+    total: filtered.length,
+    page,
+    pageSize,
+    facets: { businessUnits: [...businessUnits].sort() }
+  });
+});
+
+// 记录列表：有全部时间轴资格看全部，否则只看自己；支持板块/任务/关键词/时间筛选与分页
 app.get('/api/projects/:code/records', async (req, res) => {
   const user = await withUser(req, res); if (!user) return;
   const ctx = withProject(user, req.params.code, res); if (!ctx) return;
@@ -615,10 +734,41 @@ app.get('/api/projects/:code/records', async (req, res) => {
   const canAll = ctx.perm.canViewAll && featureEnabled(user, ctx.project, allFeature);
   const canMine = ctx.perm.writable.length > 0 && featureEnabled(user, ctx.project, mineFeature);
   if (!canAll && !canMine) return fail(res, 403, '功能未开放或无权查看记录');
-  const rows = canAll
-    ? db.prepare('SELECT * FROM records WHERE project_code = ? AND type = ? ORDER BY created_at ASC').all(ctx.project.code, type)
-    : db.prepare('SELECT * FROM records WHERE project_code = ? AND type = ? AND author_id = ? ORDER BY created_at ASC').all(ctx.project.code, type, user.id);
-  res.json({ records: rows.map(recordView), canViewAll: canAll, writable: ctx.perm.writable });
+  const base = canAll
+    ? db.prepare('SELECT * FROM records WHERE project_code = ? AND type = ?').all(ctx.project.code, type)
+    : db.prepare('SELECT * FROM records WHERE project_code = ? AND type = ? AND author_id = ?').all(ctx.project.code, type, user.id);
+
+  const section = String(req.query.section || '').trim();
+  const taskId = String(req.query.taskId || '').trim();
+  const q = String(req.query.q || '').trim().toLowerCase();
+  const from = String(req.query.from || '').trim();
+  const to = String(req.query.to || '').trim();
+  const mine = String(req.query.mine || '') === '1';
+  const order = String(req.query.order || 'asc') === 'desc' ? 'desc' : 'asc';
+  const page = Math.max(1, Number(req.query.page) || 1);
+  const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize) || 50));
+
+  let rows = base;
+  if (mine) rows = rows.filter(record => record.author_id === user.id);
+  if (section) rows = rows.filter(record => record.section === section);
+  if (taskId) rows = rows.filter(record => String(record.task_id || '') === taskId);
+  if (from) rows = rows.filter(record => record.created_at.slice(0, 10) >= from);
+  if (to) rows = rows.filter(record => record.created_at.slice(0, 10) <= to);
+  if (q) rows = rows.filter(record => `${record.content} ${record.author_name}`.toLowerCase().includes(q));
+  rows = [...rows].sort((a, b) => order === 'desc'
+    ? b.created_at.localeCompare(a.created_at)
+    : a.created_at.localeCompare(b.created_at));
+
+  const total = rows.length;
+  const start = (page - 1) * pageSize;
+  res.json({
+    records: rows.slice(start, start + pageSize).map(recordView),
+    total,
+    page,
+    pageSize,
+    canViewAll: canAll,
+    writable: ctx.perm.writable
+  });
 });
 
 // 新增记录（每次提交一条），可选关联本项目的一个 techexcel 任务

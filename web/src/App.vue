@@ -1,24 +1,38 @@
 <script setup>
 import { computed, ref, onMounted } from 'vue';
 import { api } from './api.js';
+import { route, navigate } from './router.js';
 import ProjectList from './views/ProjectList.vue';
 import ProjectDetail from './views/ProjectDetail.vue';
 import ProjectDashboard from './views/ProjectDashboard.vue';
 import AdminPanel from './components/AdminPanel.vue';
 import McpConnectDialog from './components/McpConnectDialog.vue';
+import AppIcon from './components/ui/AppIcon.vue';
+import UiToast from './components/ui/UiToast.vue';
+import UserAvatar from './components/ui/UserAvatar.vue';
 
 const loading = ref(true);
 const error = ref('');
 const ctx = ref(null);
-const current = ref(null);
-const view = ref('dashboard');
 const mcpOpen = ref(false);
 const redirecting = ref(false);
+const drawerOpen = ref(false);
+
 const canAdmin = computed(() => !!(ctx.value?.features?.['admin.project.manage'] || ctx.value?.features?.['admin.feature.manage']));
+const navItems = computed(() => [
+  { name: 'dashboard', label: '项目看板', icon: 'dashboard' },
+  { name: 'projects', label: '项目工作台', icon: 'folder' },
+  ...(canAdmin.value ? [{ name: 'admin', label: '角色与功能', icon: 'settings' }] : [])
+]);
+const currentProject = computed(() => {
+  if (route.name !== 'project') return null;
+  return ctx.value?.projects.find(project => project.code === route.params.code) || null;
+});
 const pageTitle = computed(() => {
-  if (view.value === 'dashboard') return '项目看板';
-  if (view.value === 'admin') return '角色与功能';
-  return current.value ? current.value.name : '项目列表';
+  if (route.name === 'dashboard') return '项目看板';
+  if (route.name === 'admin') return '角色与功能';
+  if (route.name === 'project') return currentProject.value?.name || route.params.code;
+  return '项目工作台';
 });
 
 async function load() {
@@ -26,11 +40,11 @@ async function load() {
   error.value = '';
   redirecting.value = false;
   if (new URLSearchParams(location.search).get('silentSignin') === '1') {
-    try { await api.logout(); } catch {}
+    try { await api.logout(); } catch { /* 忽略退出失败 */ }
   }
   try {
     ctx.value = await api.context();
-    if (view.value === 'admin' && !canAdmin.value) view.value = 'projects';
+    if (route.name === 'admin' && !canAdmin.value) navigate({ name: 'projects' }, { replace: true });
   } catch (e) {
     if (e.status === 401) {
       try {
@@ -50,19 +64,16 @@ async function load() {
   }
 }
 
-function navigate(target) {
-  view.value = target;
-  current.value = null;
+function go(name) {
+  drawerOpen.value = false;
+  navigate({ name, params: name === 'admin' ? { section: route.params.section || 'features' } : {} });
 }
 function openProject(project) {
-  current.value = project;
-  view.value = 'projects';
+  navigate({ name: 'project', params: { code: project.code } });
 }
 async function logout() {
   await api.logout();
   ctx.value = null;
-  current.value = null;
-  view.value = 'projects';
   await load();
 }
 
@@ -71,30 +82,40 @@ onMounted(load);
 
 <template>
   <div class="app-shell">
-    <aside class="app-sidebar">
+    <div v-if="drawerOpen" class="drawer-overlay" @click="drawerOpen = false"></div>
+    <aside :class="['app-sidebar', { open: drawerOpen }]">
       <div class="brand">
         <div class="brand-mark">G</div>
         <div>
           <div class="brand-title">项目记录</div>
-          <div class="brand-sub">PRODUCT WORKSPACE</div>
+          <div class="brand-sub">GVS KNOWLEDGE BASE</div>
         </div>
       </div>
 
       <nav class="side-nav">
         <div class="side-caption">工作区</div>
-        <button :class="['side-nav-item', { active: view === 'dashboard' }]" @click="navigate('dashboard')">项目看板</button>
-        <button :class="['side-nav-item', { active: view === 'projects' }]" @click="navigate('projects')">项目工作台</button>
-        <button v-if="canAdmin" :class="['side-nav-item', { active: view === 'admin' }]" @click="navigate('admin')">角色与功能</button>
+        <button
+          v-for="item in navItems"
+          :key="item.name"
+          :class="['side-nav-item', { active: route.name === item.name || (item.name === 'projects' && route.name === 'project') }]"
+          @click="go(item.name)"
+        >
+          <AppIcon :name="item.icon" :size="16" />
+          {{ item.label }}
+        </button>
       </nav>
 
       <div class="sidebar-note">
-        <div class="sidebar-note-title">产品特征与风险分析</div>
-        <div class="sidebar-note-text">按项目沉淀软件、硬件、结构、ID 与产品管理信息，所有操作按本地角色授权。</div>
+        <div class="sidebar-note-title">研发过程信息收集</div>
+        <div class="sidebar-note-text">项目、任务与产品特征统一沉淀，支持按板块授权填写与风险分析。</div>
       </div>
     </aside>
 
     <div class="app-main">
       <header class="topbar">
+        <button class="btn btn-ghost btn-mini drawer-toggle" aria-label="打开导航" @click="drawerOpen = !drawerOpen">
+          <AppIcon name="menu" :size="18" />
+        </button>
         <div class="breadcrumb">
           <span>工作台</span>
           <span>/</span>
@@ -104,7 +125,7 @@ onMounted(load);
           <span v-if="ctx.user.isAdmin" class="tag tag-green">管理员</span>
           <button class="btn btn-secondary btn-mini" @click="mcpOpen = true">MCP 接入</button>
           <div class="user-profile">
-            <div class="user-avatar">{{ ctx.user.name.slice(0, 1) }}</div>
+            <UserAvatar :name="ctx.user.name" :size="28" />
             <span class="user-name">{{ ctx.user.name }}</span>
           </div>
           <button v-if="ctx.auth && ctx.auth.casdoor" class="btn btn-ghost btn-mini" @click="logout">退出</button>
@@ -119,13 +140,25 @@ onMounted(load);
           <button class="btn" @click="load">重新加载</button>
         </div>
         <template v-else-if="ctx">
-          <ProjectDashboard v-if="view === 'dashboard'" :ctx="ctx" @open="openProject" />
-          <AdminPanel v-else-if="view === 'admin'" :ctx="ctx" @close="navigate('projects')" @changed="load" />
-          <ProjectList v-else-if="!current" :ctx="ctx" @open="openProject" @changed="load" />
-          <ProjectDetail v-else :project="current" :user="ctx.user" :sections="ctx.sections" @back="current = null" />
+          <ProjectDashboard v-if="route.name === 'dashboard'" :ctx="ctx" @open="openProject" />
+          <ProjectList v-else-if="route.name === 'projects'" :ctx="ctx" @open="openProject" @changed="load" />
+          <ProjectDetail
+            v-else-if="route.name === 'project'"
+            :project="currentProject"
+            :user="ctx.user"
+            :sections="ctx.sections"
+            @back="go('projects')"
+          />
+          <AdminPanel
+            v-else-if="route.name === 'admin' && canAdmin"
+            :ctx="ctx"
+            :section="route.params.section || 'features'"
+            @changed="load"
+          />
         </template>
       </main>
     </div>
     <McpConnectDialog v-if="mcpOpen" @close="mcpOpen = false" />
+    <UiToast />
   </div>
 </template>

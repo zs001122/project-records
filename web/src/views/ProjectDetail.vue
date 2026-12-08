@@ -1,273 +1,394 @@
 <script setup>
-import { ref, computed, onMounted, watch } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { api } from '../api.js';
+import { route, updateQuery } from '../router.js';
 import RecordEditor from '../components/RecordEditor.vue';
 import Timeline from '../components/Timeline.vue';
 import ReportPanel from '../components/ReportPanel.vue';
+import UiTabs from '../components/ui/UiTabs.vue';
+import UiTable from '../components/ui/UiTable.vue';
+import UiPager from '../components/ui/UiPager.vue';
+import UiToolbar from '../components/ui/UiToolbar.vue';
+import UiBadge from '../components/ui/UiBadge.vue';
+import UiModal from '../components/ui/UiModal.vue';
+import UiEmptyState from '../components/ui/UiEmptyState.vue';
+import UserAvatar from '../components/ui/UserAvatar.vue';
+import AppIcon from '../components/ui/AppIcon.vue';
+import { taskStatusTone } from '../domain/recordTypes.js';
+import { formatDate, formatHours } from '../domain/format.js';
+import { toastError, toastSuccess } from '../domain/toast.js';
 
 const props = defineProps({ project: Object, user: Object, sections: Array });
 const emit = defineEmits(['back']);
 
-const feature = key => !!props.project.features?.[key];
-const canMine = computed(() => props.project.writable.length > 0 && feature('record.product_feature.read.mine'));
+const feature = key => !!props.project?.features?.[key];
+const canMine = computed(() => (props.project?.writable.length || 0) > 0 && feature('record.product_feature.read.mine'));
 const canTimeline = computed(() => feature('timeline.product_feature.read.all'));
 const canReport = computed(() => feature('report.view'));
 const canWrite = computed(() => feature('record.product_feature.write'));
 const canAppend = computed(() => feature('timeline.product_feature.append'));
 const canTasks = computed(() => feature('task.read'));
-const initialTab = () => canMine.value ? 'mine' : (canTimeline.value ? 'timeline' : (canTasks.value ? 'tasks' : (canReport.value ? 'report' : '')));
 
-const tab = ref(initialTab());
-const records = ref([]);
-const loading = ref(false);
-const error = ref('');
-const activeSection = ref(props.project.writable[0] || '');
-const appendSection = ref(props.project.writable[0] || 'manager');
+const tabs = computed(() => [
+  ...(canMine.value ? [{ key: 'mine', label: '我的板块' }] : []),
+  ...(canTimeline.value ? [{ key: 'timeline', label: '项目时间轴' }] : []),
+  ...(canTasks.value ? [{ key: 'tasks', label: '项目任务' }] : []),
+  ...(canReport.value ? [{ key: 'report', label: '风险分析报告' }] : [])
+]);
+const defaultTab = computed(() => tabs.value[0]?.key || '');
+const tab = computed(() => (tabs.value.some(item => item.key === route.query.tab) ? route.query.tab : defaultTab.value));
+function setTab(value) {
+  updateQuery({ tab: value });
+}
+
+const writableSections = computed(() => (props.project?.writable || [])
+  .map(key => props.sections.find(section => section.key === key)).filter(Boolean));
+const sectionLabel = key => props.sections.find(section => section.key === key)?.label || key;
+const ownersOf = computed(() => Object.values(props.project?.owners || {}).filter(Boolean));
+const appendSection = ref(props.project?.writable[0] || 'manager');
+const activeSection = ref(props.project?.writable[0] || '');
 const editing = ref(null);
+const deleting = ref(null);
 
-// 项目任务（techexcel 只读镜像，KB-15）
-const tasks = ref([]);
-const taskTotal = ref(0);
-const taskSyncedAt = ref(null);
-const taskStatuses = ref([]);
-const taskFilters = ref({ status: '', assignee: '', q: '' });
-const taskLoading = ref(false);
-const taskError = ref('');
-const taskPage = ref(1);
-const taskPageSize = 20;
-const taskPages = computed(() => Math.max(1, Math.ceil(taskTotal.value / taskPageSize)));
-const assigneeOptions = computed(() => Object.values(props.project.owners || {}).filter(Boolean)
-  .map(owner => ({ id: owner.id, name: owner.name })));
+// 记录列表：我的板块与时间轴共用接口，支持筛选与分页
+const records = reactive({ rows: [], total: 0, page: 1, pageSize: 10, loading: false, error: '' });
+const recordFilters = reactive({ q: '', section: '', taskId: '', order: 'desc', from: '', to: '' });
+const taskOptions = ref([]);
+
+async function loadTaskOptions() {
+  if (!props.project?.code || !canTasks.value) { taskOptions.value = []; return; }
+  try {
+    const data = await api.tasks(props.project.code, { pageSize: 100 });
+    taskOptions.value = data.tasks;
+  } catch { taskOptions.value = []; }
+}
+
+async function loadRecords(reset = false) {
+  if (!props.project?.code || (tab.value !== 'mine' && tab.value !== 'timeline')) return;
+  if (reset) records.page = 1;
+  records.loading = true;
+  records.error = '';
+  try {
+    const params = {
+      q: recordFilters.q,
+      taskId: recordFilters.taskId,
+      order: recordFilters.order,
+      from: recordFilters.from,
+      to: recordFilters.to,
+      page: records.page,
+      pageSize: records.pageSize
+    };
+    if (tab.value === 'mine') {
+      params.mine = '1';
+      params.section = activeSection.value;
+    } else {
+      params.section = recordFilters.section;
+    }
+    const data = await api.records(props.project.code, params);
+    records.rows = data.records;
+    records.total = data.total;
+  } catch (e) {
+    records.error = e.message;
+  } finally {
+    records.loading = false;
+  }
+}
+
+// 任务列表
+const tasks = reactive({ rows: [], total: 0, page: 1, pageSize: 20, statuses: [], assignees: [], syncedAt: null, loading: false, error: '' });
+const taskFilters = reactive({ status: '', assignee: '', q: '', sort: '', dir: 'desc' });
+const taskColumns = [
+  { key: 'techexcel_bug_id', title: '任务号', width: '100px', sortable: true },
+  { key: 'title', title: '标题', sortable: true },
+  { key: 'status', title: '状态', width: '120px', sortable: true },
+  { key: 'assignee_names', title: '负责人', width: '150px' },
+  { key: 'plan_end', title: '计划完成', width: '110px', sortable: true },
+  { key: 'actual_end', title: '实际完成', width: '110px', sortable: true },
+  { key: 'hours', title: '花费/预计', width: '110px', align: 'right' }
+];
 
 async function loadTasks(reset = false) {
-  if (!canTasks.value) return;
-  if (reset) taskPage.value = 1;
-  taskLoading.value = true; taskError.value = '';
+  if (!props.project?.code || tab.value !== 'tasks') return;
+  if (reset) tasks.page = 1;
+  tasks.loading = true;
+  tasks.error = '';
   try {
-    const data = await api.tasks(props.project.code, { ...taskFilters.value, page: taskPage.value, pageSize: taskPageSize });
-    tasks.value = data.tasks;
-    taskTotal.value = data.total;
-    taskStatuses.value = data.statuses;
-    taskSyncedAt.value = data.syncedAt;
-  } catch (e) { taskError.value = e.message; }
-  finally { taskLoading.value = false; }
+    const data = await api.tasks(props.project.code, {
+      status: taskFilters.status,
+      assignee: taskFilters.assignee,
+      q: taskFilters.q,
+      sort: taskFilters.sort,
+      dir: taskFilters.dir,
+      page: tasks.page,
+      pageSize: tasks.pageSize
+    });
+    tasks.rows = data.tasks;
+    tasks.total = data.total;
+    tasks.statuses = data.statuses;
+    tasks.assignees = data.assignees;
+    tasks.syncedAt = data.syncedAt;
+  } catch (e) {
+    tasks.error = e.message;
+  } finally {
+    tasks.loading = false;
+  }
 }
-function setTaskPage(page) { taskPage.value = page; loadTasks(); }
-watch(tab, value => { if (value === 'tasks' && !tasks.value.length && !taskLoading.value) loadTasks(); });
 
-const writableSections = computed(() => props.project.writable
-  .map(k => props.sections.find(s => s.key === k)).filter(Boolean));
-const sectionLabel = (key) => props.sections.find(s => s.key === key)?.label || key;
-const myRecords = computed(() => records.value.filter(r => r.section === activeSection.value && r.author_id === props.user.id));
-const timelineRecords = computed(() => records.value);
-
-async function load() {
-  if (!canMine.value && !canTimeline.value) { records.value = []; return; }
-  loading.value = true; error.value = '';
-  try { records.value = (await api.records(props.project.code)).records; }
-  catch (e) { error.value = e.message; }
-  finally { loading.value = false; }
-}
-onMounted(load);
-watch(() => props.project.code, () => {
-  tab.value = initialTab();
-  activeSection.value = props.project.writable[0] || '';
+watch(() => [recordFilters.q, recordFilters.section, recordFilters.taskId, recordFilters.order, recordFilters.from, recordFilters.to], () => loadRecords(true));
+watch(activeSection, () => { if (tab.value === 'mine') loadRecords(true); });
+watch(() => [taskFilters.status, taskFilters.assignee, taskFilters.q, taskFilters.sort, taskFilters.dir], () => loadTasks(true));
+watch(tab, () => { loadRecords(); loadTasks(); });
+watch(() => props.project?.code, () => {
+  activeSection.value = props.project?.writable[0] || '';
+  appendSection.value = props.project?.writable[0] || 'manager';
   editing.value = null;
-  tasks.value = [];
-  taskTotal.value = 0;
-  taskFilters.value = { status: '', assignee: '', q: '' };
-  taskPage.value = 1;
-  load();
+  records.page = 1;
+  tasks.page = 1;
+  Object.assign(recordFilters, { q: '', section: '', taskId: '', order: 'desc', from: '', to: '' });
+  Object.assign(taskFilters, { status: '', assignee: '', q: '', sort: '', dir: 'desc' });
+  loadTaskOptions();
+  loadRecords();
+  loadTasks();
 });
+onMounted(() => { loadTaskOptions(); loadRecords(); loadTasks(); });
 
 function startCreate(section) {
   if (!canWrite.value && !canAppend.value) return;
   editing.value = { section };
 }
-function startEdit(record) { editing.value = { section: record.section, record }; }
-function onSaved() { editing.value = null; load(); }
-async function remove(record) {
-  if (!confirm('确认删除这条记录？对应图片会一并删除，且不可恢复。')) return;
-  try { await api.deleteRecord(record.id); await load(); }
-  catch (e) { alert(e.message); }
+function startEdit(record) {
+  editing.value = { section: record.section, record };
+}
+async function onSaved() {
+  editing.value = null;
+  toastSuccess('记录已保存');
+  await loadRecords();
+}
+async function confirmDelete() {
+  const record = deleting.value;
+  if (!record) return;
+  try {
+    await api.deleteRecord(record.id);
+    deleting.value = null;
+    toastSuccess('记录已删除');
+    await loadRecords();
+  } catch (e) {
+    toastError(e.message);
+  }
+}
+function openTask(taskId) {
+  taskFilters.q = String(taskId);
+  taskFilters.sort = '';
+  setTab('tasks');
 }
 </script>
 
 <template>
-  <div>
-    <button class="back-link" @click="emit('back')">← 返回项目列表</button>
+  <UiEmptyState v-if="!project" icon="alert" title="项目不存在或无权访问" description="请返回项目工作台，选择你有权限的项目。">
+    <button class="btn" @click="emit('back')">返回项目工作台</button>
+  </UiEmptyState>
+
+  <div v-else>
+    <button class="back-link" @click="emit('back')"><AppIcon name="back" :size="13" /> 返回项目工作台</button>
 
     <section class="detail-hero">
-      <div class="eyebrow">PROJECT DETAIL</div>
       <div class="project-header">
         <div>
-          <div class="project-code">{{ project.code }}</div>
-          <h1>{{ project.name }}</h1>
+          <div class="eyebrow">PROJECT DETAIL</div>
+          <div class="project-header-title">
+            <span class="project-code">{{ project.code }}</span>
+            <h1>{{ project.name }}</h1>
+          </div>
+          <div v-if="project.techexcelName && project.techexcelName !== project.name" class="muted">{{ project.techexcelName }}</div>
+          <div class="role-row" style="margin-top: 10px">
+            <UiBadge v-for="section in writableSections" :key="section.key" tone="green">可填写 · {{ section.label }}</UiBadge>
+            <UiBadge v-if="canTimeline" tone="blue">完整时间轴</UiBadge>
+            <UiBadge v-if="project.businessUnit" tone="gray">{{ project.businessUnit }}</UiBadge>
+          </div>
         </div>
-        <div class="role-row">
-          <span v-if="canWrite" class="tag tag-blue" v-for="s in writableSections" :key="s.key">可填写 · {{ s.label }}</span>
-          <span class="tag tag-green" v-if="canTimeline">完整时间轴</span>
-          <span class="tag tag-green" v-if="project.features?.['report.generate']">可生成报告</span>
-          <span class="tag">{{ records.length }} 条记录</span>
+        <div class="detail-owners">
+          <span class="ui-avatar-group">
+            <UserAvatar v-for="owner in ownersOf.slice(0, 5)" :key="owner.id" :name="owner.name" :size="28" />
+          </span>
+          <span class="muted">{{ ownersOf.length ? `${ownersOf.length} 位负责人` : '尚未指定负责人' }}</span>
         </div>
       </div>
     </section>
 
-    <div v-if="error" class="state-box error">{{ error }} <button class="btn" @click="load">重试</button></div>
+    <UiTabs :items="tabs" :model-value="tab" @update:modelValue="setTab" />
 
-    <section v-if="editing" class="panel editor-panel">
+    <template v-if="tab === 'mine' || tab === 'timeline'">
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <h3>{{ tab === 'mine' ? '我的板块' : '项目时间轴' }}</h3>
+            <p class="muted">{{ tab === 'mine' ? '只显示你在当前板块提交的记录' : '按板块、任务和关键词检索项目记录' }}</p>
+          </div>
+          <button v-if="tab === 'mine' && canWrite" class="btn btn-primary" @click="startCreate(activeSection)">
+            <AppIcon name="plus" :size="14" /> 新增记录
+          </button>
+          <button v-else-if="tab === 'timeline' && canAppend" class="btn btn-primary" @click="startCreate(appendSection)">
+            <AppIcon name="plus" :size="14" /> 追加内容
+          </button>
+        </div>
+
+        <div v-if="tab === 'mine'" class="section-tabs">
+          <button
+            v-for="section in writableSections"
+            :key="section.key"
+            :class="['section-tab', { active: activeSection === section.key }]"
+            @click="activeSection = section.key"
+          >{{ section.label }}</button>
+        </div>
+        <label v-if="tab === 'timeline' && canAppend" class="field-label">
+          追加到板块
+          <select v-model="appendSection">
+            <option v-for="section in sections" :key="section.key" :value="section.key">{{ section.label }}</option>
+          </select>
+        </label>
+
+        <UiToolbar :search="recordFilters.q" placeholder="搜索记录内容或提交人" @update:search="recordFilters.q = $event">
+          <template #filters>
+            <select v-if="tab === 'timeline'" v-model="recordFilters.section">
+              <option value="">全部板块</option>
+              <option v-for="section in sections" :key="section.key" :value="section.key">{{ section.label }}</option>
+            </select>
+            <select v-model="recordFilters.taskId">
+              <option value="">全部任务</option>
+              <option v-for="task in taskOptions" :key="task.techexcel_bug_id" :value="String(task.techexcel_bug_id)">
+                #{{ task.techexcel_bug_id }} {{ task.title }}
+              </option>
+            </select>
+            <select v-model="recordFilters.order">
+              <option value="desc">最新在前</option>
+              <option value="asc">最早在前</option>
+            </select>
+          </template>
+          <template #actions>
+            <input v-model="recordFilters.from" type="date" title="开始日期" />
+            <input v-model="recordFilters.to" type="date" title="结束日期" />
+          </template>
+        </UiToolbar>
+
+        <div v-if="records.error" class="state-box error">
+          {{ records.error }}
+          <button class="btn" @click="loadRecords()">重试</button>
+        </div>
+        <div v-else-if="records.loading" class="state-box">正在加载记录…</div>
+        <UiEmptyState v-else-if="!records.rows.length" icon="report" title="没有符合条件的记录" description="调整筛选条件，或点击右上角新增一条记录。" />
+        <Timeline
+          v-else
+          :records="records.rows"
+          :user="user"
+          :section-label="sectionLabel"
+          :editable="canWrite || canAppend"
+          @edit="startEdit"
+          @delete="deleting = $event"
+          @open-task="openTask"
+        />
+        <UiPager
+          :total="records.total"
+          :page="records.page"
+          :page-size="records.pageSize"
+          :page-size-options="[10, 20, 50]"
+          @update:page="records.page = $event; loadRecords()"
+          @update:pageSize="records.pageSize = $event; loadRecords(true)"
+        />
+      </section>
+    </template>
+
+    <section v-else-if="tab === 'tasks'" class="panel">
       <div class="panel-head">
         <div>
-          <h3>{{ editing.record ? '编辑产品特征' : '新增产品特征' }}</h3>
-          <p class="muted">文字与截图至少保留一项，保存后立即进入项目时间轴。</p>
+          <h3>项目任务</h3>
+          <p class="muted">techexcel 只读任务镜像{{ tasks.syncedAt ? ` · 最近同步 ${tasks.syncedAt.slice(0, 16).replace('T', ' ')}` : '' }}</p>
         </div>
-        <button class="btn btn-ghost" @click="editing = null">关闭</button>
+        <span class="count-badge">{{ tasks.total }} 条</span>
       </div>
-      <label v-if="canAppend && !editing.record && tab === 'timeline'" class="field-label">
-        记录板块
-        <select v-model="appendSection">
-          <option v-for="s in sections" :key="s.key" :value="s.key">{{ s.label }}</option>
-        </select>
-      </label>
+      <UiToolbar :search="taskFilters.q" placeholder="搜索任务标题或任务号" @update:search="taskFilters.q = $event">
+        <template #filters>
+          <select v-model="taskFilters.status">
+            <option value="">全部状态</option>
+            <option v-for="item in tasks.statuses" :key="item.status" :value="item.status">{{ item.status || '无状态' }}（{{ item.count }}）</option>
+          </select>
+          <select v-model="taskFilters.assignee">
+            <option value="">全部负责人</option>
+            <option v-for="item in tasks.assignees" :key="item.id" :value="item.id">{{ item.name }}（{{ item.count }}）</option>
+          </select>
+        </template>
+        <template #actions>
+          <button class="btn btn-mini" @click="loadTasks()"><AppIcon name="refresh" :size="13" /> 刷新</button>
+        </template>
+      </UiToolbar>
+
+      <div v-if="tasks.error" class="state-box error">
+        {{ tasks.error }}
+        <button class="btn" @click="loadTasks()">重试</button>
+      </div>
+      <UiTable
+        v-else
+        :columns="taskColumns"
+        :rows="tasks.rows"
+        row-key="techexcel_bug_id"
+        :loading="tasks.loading"
+        :sort="{ key: taskFilters.sort, dir: taskFilters.dir }"
+        empty-text="没有符合条件的任务"
+        @sort="taskFilters.sort = $event.key; taskFilters.dir = $event.dir"
+      >
+        <template #cell-techexcel_bug_id="{ row }"><span class="code">#{{ row.techexcel_bug_id }}</span></template>
+        <template #cell-title="{ row }">
+          <div class="task-title">{{ row.title }}</div>
+          <span v-if="row.milestone" class="muted">{{ row.milestone }}</span>
+        </template>
+        <template #cell-status="{ row }"><UiBadge :tone="taskStatusTone(row.status)" dot>{{ row.status || '无状态' }}</UiBadge></template>
+        <template #cell-assignee_names="{ row }">{{ row.assignee_names.join('、') || '—' }}</template>
+        <template #cell-plan_end="{ row }"><span class="cell-date">{{ formatDate(row.plan_end) }}</span></template>
+        <template #cell-actual_end="{ row }"><span class="cell-date">{{ formatDate(row.actual_end) }}</span></template>
+        <template #cell-hours="{ row }">{{ formatHours(row.spent_hours) }} / {{ formatHours(row.est_hours) }}</template>
+      </UiTable>
+      <UiPager
+        :total="tasks.total"
+        :page="tasks.page"
+        :page-size="tasks.pageSize"
+        @update:page="tasks.page = $event; loadTasks()"
+        @update:pageSize="tasks.pageSize = $event; loadTasks(true)"
+      />
+    </section>
+
+    <ReportPanel v-else-if="tab === 'report'" :project="project" />
+    <UiEmptyState v-else icon="alert" title="当前账号在此项目没有已开放的功能" />
+
+    <UiModal
+      v-if="editing"
+      :title="editing.record ? '编辑产品特征' : `新增产品特征 · ${sectionLabel(editing.section)}`"
+      large
+      @close="editing = null"
+    >
       <RecordEditor
         :project-code="project.code"
-        :section="tab === 'timeline' && !editing.record ? appendSection : editing.section"
+        :section="editing.section"
         :initial="editing.record"
         @saved="onSaved"
         @cancel="editing = null"
       />
-    </section>
+    </UiModal>
 
-    <div class="tabs">
-      <button v-if="canMine" :class="['tab', { active: tab === 'mine' }]" @click="tab = 'mine'">我的板块</button>
-      <button v-if="canTimeline" :class="['tab', { active: tab === 'timeline' }]" @click="tab = 'timeline'">项目时间轴</button>
-      <button v-if="canTasks" :class="['tab', { active: tab === 'tasks' }]" @click="tab = 'tasks'">项目任务</button>
-      <button v-if="canReport" :class="['tab', { active: tab === 'report' }]" @click="tab = 'report'">风险分析报告</button>
-    </div>
-
-    <div v-if="loading" class="state-box">正在加载项目内容…</div>
-
-    <div v-else-if="tab === 'mine' && canMine" class="panel">
-      <div class="section-tabs">
-        <button v-for="s in writableSections" :key="s.key" :class="['section-tab', { active: activeSection === s.key }]" @click="activeSection = s.key">
-          {{ s.label }}
-        </button>
-      </div>
-      <div class="panel-head">
-        <div>
-          <h3>{{ sectionLabel(activeSection) }} · 产品特征</h3>
-          <p class="muted">仅显示你提交的记录，每次提交都会生成一条新记录。</p>
-        </div>
-        <button v-if="canWrite" class="btn btn-primary" @click="startCreate(activeSection)">＋ 新增记录</button>
-      </div>
-
-      <div v-if="!myRecords.length" class="empty-inline">暂无记录。点击“新增记录”，输入文字或粘贴截图。</div>
-      <div v-for="r in myRecords" :key="r.id" class="record-card">
-        <div class="record-meta">
-          <span class="tag tag-gray">{{ sectionLabel(r.section) }}</span>
-          <span v-if="r.task_id" class="tag tag-blue">任务 #{{ r.task_id }}</span>
-          <span v-if="r.task_title" class="task-ref">{{ r.task_title }}</span>
-          <span>{{ r.author_name }}</span>
-          <span class="muted">{{ new Date(r.created_at).toLocaleString('zh-CN') }}</span>
-          <span v-if="r.updated_at !== r.created_at" class="muted">（已编辑）</span>
-          <span class="spacer"></span>
-          <template v-if="canWrite">
-            <button class="btn btn-mini" @click="startEdit(r)">编辑</button>
-            <button class="btn btn-mini btn-danger" @click="remove(r)">删除</button>
-          </template>
-        </div>
-        <div class="record-content">{{ r.content || '（仅图片）' }}</div>
-        <div class="thumbs" v-if="r.images.length">
-          <a v-for="img in r.images" :key="img" :href="img" target="_blank"><img :src="img" alt="截图" /></a>
-        </div>
-      </div>
-    </div>
-
-    <div v-else-if="tab === 'timeline' && canTimeline" class="panel">
-      <div class="panel-head">
-        <div>
-          <h3>项目产品特征时间轴</h3>
-          <p class="muted">按提交时间展示全部板块记录，他人内容保持只读。</p>
-        </div>
-        <button v-if="canAppend" class="btn btn-primary" @click="startCreate(appendSection)">＋ 追加内容</button>
-      </div>
-      <Timeline
-        :records="timelineRecords"
-        :user="user"
-        :section-label="sectionLabel"
-        :editable="canWrite || canAppend"
-        @edit="startEdit"
-        @delete="remove"
-      />
-    </div>
-
-    <div v-else-if="tab === 'tasks' && canTasks" class="panel">
-      <div class="panel-head">
-        <div>
-          <h3>项目任务</h3>
-          <p class="muted">
-            techexcel 只读任务镜像，按状态、负责人和关键词筛选。
-            {{ taskSyncedAt ? `最近同步 ${new Date(taskSyncedAt).toLocaleString('zh-CN')}` : '尚未导入任务' }}
-          </p>
-        </div>
-        <span class="tag tag-gray">{{ taskTotal }} 条</span>
-      </div>
-      <div class="task-filters">
-        <select v-model="taskFilters.status" @change="loadTasks(true)">
-          <option value="">全部状态</option>
-          <option v-for="item in taskStatuses" :key="item.status" :value="item.status">{{ item.status || '无状态' }}（{{ item.count }}）</option>
-        </select>
-        <select v-model="taskFilters.assignee" @change="loadTasks(true)">
-          <option value="">全部负责人</option>
-          <option v-for="owner in assigneeOptions" :key="owner.id" :value="owner.id">{{ owner.name }}</option>
-        </select>
-        <input v-model="taskFilters.q" placeholder="搜索任务标题或任务号" @keyup.enter="loadTasks(true)" />
-        <button class="btn btn-mini" @click="loadTasks(true)">筛选</button>
-      </div>
-      <div v-if="taskError" class="state-box error">{{ taskError }}</div>
-      <div v-else-if="taskLoading" class="state-box">正在加载任务…</div>
-      <div v-else-if="!tasks.length" class="empty-inline">没有符合条件的任务。管理员导入 techexcel 导出文件后，这里会显示项目任务。</div>
-      <table v-else class="task-table">
-        <thead>
-          <tr><th>任务号</th><th>标题</th><th>状态</th><th>负责人</th><th>计划完成</th><th>实际完成</th><th>花费/预计工时</th></tr>
-        </thead>
-        <tbody>
-          <tr v-for="task in tasks" :key="task.techexcel_bug_id">
-            <td class="code">#{{ task.techexcel_bug_id }}</td>
-            <td>
-              <div class="task-title">{{ task.title }}</div>
-              <span v-if="task.milestone" class="muted">{{ task.milestone }}</span>
-            </td>
-            <td><span :class="['tag', task.actual_end ? 'tag-green' : 'tag-blue']">{{ task.status || '无状态' }}</span></td>
-            <td>{{ task.assignee_names.join('、') || '—' }}</td>
-            <td class="muted cell-date">{{ task.plan_end || '—' }}</td>
-            <td class="muted cell-date">{{ task.actual_end || '—' }}</td>
-            <td class="muted">{{ task.spent_hours ?? '—' }} / {{ task.est_hours ?? '—' }}</td>
-          </tr>
-        </tbody>
-      </table>
-      <div v-if="taskPages > 1" class="task-pager">
-        <button class="btn btn-mini" :disabled="taskPage <= 1" @click="setTaskPage(taskPage - 1)">上一页</button>
-        <span class="muted">{{ taskPage }} / {{ taskPages }}</span>
-        <button class="btn btn-mini" :disabled="taskPage >= taskPages" @click="setTaskPage(taskPage + 1)">下一页</button>
-      </div>
-    </div>
-
-    <ReportPanel v-else-if="tab === 'report' && canReport" :project="project" />
-    <div v-else class="empty-card">当前账号在此项目没有已开放的功能。</div>
+    <UiModal v-if="deleting" title="删除记录" @close="deleting = null">
+      <p>确认删除这条记录？对应图片会一并删除，且不可恢复。</p>
+      <div class="record-item-body">{{ deleting.content || '（仅图片）' }}</div>
+      <template #footer>
+        <button class="btn btn-ghost" @click="deleting = null">取消</button>
+        <button class="btn btn-primary" @click="confirmDelete">确认删除</button>
+      </template>
+    </UiModal>
   </div>
 </template>
 
 <style scoped>
-.task-filters { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
-.task-filters select, .task-filters input { min-height: 36px; padding: 6px 10px; border: 1px solid #dce3ed; border-radius: 9px; background: #fff; color: var(--ink); font-size: 12px; }
-.task-filters input { flex: 1 1 180px; min-width: 140px; }
-.task-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-.task-table th { padding: 8px 10px; border-bottom: 1px solid #e6ebf3; color: #6b7b93; font-weight: 650; text-align: left; white-space: nowrap; }
-.task-table td { padding: 9px 10px; border-bottom: 1px solid #f0f3f8; vertical-align: top; color: #40506a; }
-.task-table tr:last-child td { border-bottom: 0; }
+.project-header-title { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 6px 0; }
+.project-header-title h1 { margin: 0; font-size: 24px; }
+.detail-owners { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .task-title { color: #2f4058; font-size: 13px; line-height: 1.5; white-space: pre-wrap; }
 .cell-date { white-space: nowrap; }
-.task-ref { overflow: hidden; max-width: 220px; color: #5b6b84; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.task-pager { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 12px; }
+.ui-tabs { margin-bottom: 18px; }
 </style>

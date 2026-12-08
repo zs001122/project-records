@@ -1,15 +1,25 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue';
 import { api } from '../api.js';
+import { navigate } from '../router.js';
 import UserSelect from './UserSelect.vue';
 import TechExcelPanel from './TechExcelPanel.vue';
+import AppIcon from './ui/AppIcon.vue';
 
-const props = defineProps({ ctx: { type: Object, required: true } });
+const props = defineProps({
+  ctx: { type: Object, required: true },
+  section: { type: String, default: 'features' }
+});
 const emit = defineEmits(['close', 'changed']);
 
 const canRoles = computed(() => !!props.ctx.features?.['admin.project.manage']);
 const canFeatures = computed(() => !!props.ctx.features?.['admin.feature.manage']);
-const tab = ref(canFeatures.value ? 'features' : 'roles');
+const tab = computed(() => ['features', 'roles', 'techexcel'].includes(props.section)
+  ? props.section
+  : (canFeatures.value ? 'features' : 'roles'));
+function selectTab(key) {
+  navigate({ name: 'admin', params: { section: key } });
+}
 const loading = ref(false);
 const saving = ref(false);
 const error = ref('');
@@ -169,21 +179,23 @@ function toggleRoleCapability(capability, checked) {
       </div>
     </header>
 
-    <nav class="admin-view-tabs" aria-label="角色与功能管理">
-      <button v-if="canFeatures" :class="['admin-view-tab', { active: tab === 'features' }]" @click="tab = 'features'">
-        <strong>功能开关</strong>
-        <span>配置全局、项目和用户级开放策略</span>
-      </button>
-      <button v-if="canRoles" :class="['admin-view-tab', { active: tab === 'roles' }]" @click="tab = 'roles'">
-        <strong>业务角色</strong>
-        <span>分配系统角色并维护角色能力</span>
-      </button>
-      <button v-if="canRoles" :class="['admin-view-tab', { active: tab === 'techexcel' }]" @click="tab = 'techexcel'">
-        <strong>techexcel 导入</strong>
-        <span>导入项目任务、维护处理规则与姓名映射</span>
-      </button>
-    </nav>
+    <div class="admin-layout">
+      <nav class="admin-subnav" aria-label="角色与功能管理">
+        <button v-if="canFeatures" :class="{ active: tab === 'features' }" @click="selectTab('features')">
+          <AppIcon name="settings" :size="15" />
+          <span>功能开关<small>全局 / 项目 / 用户策略</small></span>
+        </button>
+        <button v-if="canRoles" :class="{ active: tab === 'roles' }" @click="selectTab('roles')">
+          <AppIcon name="users" :size="15" />
+          <span>业务角色<small>系统角色与能力映射</small></span>
+        </button>
+        <button v-if="canRoles" :class="{ active: tab === 'techexcel' }" @click="selectTab('techexcel')">
+          <AppIcon name="database" :size="15" />
+          <span>techexcel 导入<small>导入、规则与姓名映射</small></span>
+        </button>
+      </nav>
 
+      <div class="admin-content">
     <div v-if="error" class="inline-error admin-message">{{ error }}</div>
     <div v-if="notice" class="inline-success admin-message">{{ notice }}</div>
     <div v-if="loading" class="state-box">正在加载权限配置…</div>
@@ -415,11 +427,14 @@ function toggleRoleCapability(capability, checked) {
     <template v-else-if="tab === 'techexcel' && canRoles">
       <TechExcelPanel />
     </template>
+      </div>
+    </div>
   </div>
 </template>
 
 <style scoped>
 .admin-page { min-width: 0; }
+.admin-content { min-width: 0; }
 .admin-hero { align-items: center; padding: 26px 28px; border: 1px solid #dfe6f3; border-radius: 18px; background: linear-gradient(135deg, #fff 0%, #f3f6ff 100%); }
 .admin-priority { display: flex; flex: 0 0 auto; flex-direction: column; gap: 4px; padding: 13px 16px; border-left: 3px solid #7c9ef2; border-radius: 4px 10px 10px 4px; background: rgba(255,255,255,.8); }
 .admin-priority span { color: var(--muted); font-size: 11px; }

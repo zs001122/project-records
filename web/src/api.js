@@ -38,8 +38,12 @@ export const api = {
     return request('/api/context', { query: { userid } });
   },
   features: () => request('/api/features'),
-  dashboard: () => request('/api/dashboard'),
-  records: (code, type = 'product_feature') => request(`/api/projects/${encodeURIComponent(code)}/records`, { query: { type } }),
+  dashboard: (query = {}) => request('/api/dashboard', { query }),
+  projects: (query = {}) => request('/api/projects', { query }),
+  records: (code, query = {}) => {
+    const params = typeof query === 'string' ? { type: query } : query;
+    return request(`/api/projects/${encodeURIComponent(code)}/records`, { query: params });
+  },
   tasks: (code, query = {}) => request(`/api/projects/${encodeURIComponent(code)}/tasks`, { query }),
   addRecord: (body) => request('/api/records', json('POST', body, { 'Idempotency-Key': idKey() })),
   editRecord: (id, body) => request(`/api/records/${id}`, json('PUT', body)),

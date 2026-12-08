@@ -1,0 +1,45 @@
+/* 设计 token：配色、排版、间距、圆角、阴影。新组件统一使用这些变量。 */
+:root {
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: #1c2b45;
+  background: #f4f6fa;
+  font-size: 13px;
+  line-height: 1.6;
+  font-synthesis: none;
+
+  --primary: #2f5bd0;
+  --primary-dark: #2346ab;
+  --primary-soft: #edf2ff;
+  --primary-border: #c9d6fb;
+  --ink: #1c2b45;
+  --muted: #64748b;
+  --faint: #8a97ab;
+  --line: #e4e9f1;
+  --line-strong: #d3dce8;
+  --surface: #ffffff;
+  --surface-muted: #f7f9fc;
+  --success: #0f9d63;
+  --success-soft: #e7f6ef;
+  --warning: #b45309;
+  --warning-soft: #fdf3e3;
+  --danger: #cf3f3f;
+  --danger-soft: #fdeeee;
+  --info: #2563eb;
+  --info-soft: #eaf1fe;
+  --purple: #7c3aed;
+  --purple-soft: #f1eafd;
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --shadow-card: 0 1px 2px rgba(23, 43, 77, .04), 0 4px 14px rgba(23, 43, 77, .04);
+  --shadow-pop: 0 12px 32px rgba(23, 43, 77, .16);
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --z-modal: 100;
+  --z-toast: 120;
+}

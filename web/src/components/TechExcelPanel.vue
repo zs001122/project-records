@@ -11,6 +11,31 @@ const lastResult = ref(null);
 const runs = ref([]);
 const rules = ref(null);
 const rulesText = ref('');
+const ruleMode = ref('form');
+const ruleForm = ref(null);
+const bucketNamesText = ref('');
+const doneStatusesText = ref('');
+
+function fillRuleForm(source) {
+  const value = JSON.parse(JSON.stringify(source));
+  ruleForm.value = value;
+  bucketNamesText.value = (value.buckets?.names || []).join('\n');
+  doneStatusesText.value = (value.status?.doneStatuses || []).join('、');
+  rulesText.value = JSON.stringify(value, null, 2);
+}
+function currentRulePayload() {
+  if (ruleMode.value === 'json') return JSON.parse(rulesText.value);
+  const payload = JSON.parse(JSON.stringify(ruleForm.value || {}));
+  payload.buckets = {
+    ...(payload.buckets || {}),
+    names: bucketNamesText.value.split('\n').map(name => name.trim()).filter(Boolean)
+  };
+  payload.status = {
+    ...(payload.status || {}),
+    doneStatuses: doneStatusesText.value.split(/[、,，;；]/).map(name => name.trim()).filter(Boolean)
+  };
+  return payload;
+}
 const aliases = ref([]);
 const users = ref([]);
 const aliasSelection = ref({});
@@ -54,7 +79,7 @@ async function load() {
     ]);
     runs.value = runData.runs;
     rules.value = ruleData;
-    rulesText.value = JSON.stringify(ruleData.rules, null, 2);
+    fillRuleForm(ruleData.rules);
     aliases.value = aliasData.aliases;
     users.value = aliasData.users;
   } catch (e) { error.value = e.message; }
@@ -83,7 +108,7 @@ async function runImport(force = false) {
 
 async function saveRules() {
   let parsed;
-  try { parsed = JSON.parse(rulesText.value); } catch (e) { error.value = `规则 JSON 解析失败：${e.message}`; return; }
+  try { parsed = currentRulePayload(); } catch (e) { error.value = `规则解析失败：${e.message}`; return; }
   busy.value = true; error.value = ''; notice.value = '';
   try {
     const saved = await api.updateTechExcelRules(parsed);
@@ -94,7 +119,7 @@ async function saveRules() {
 }
 
 function resetRules() {
-  rulesText.value = JSON.stringify(rules.value?.defaults, null, 2);
+  fillRuleForm(rules.value?.defaults || {});
   notice.value = '已填入代码默认值，保存后覆盖库内配置。';
 }
 
@@ -182,7 +207,51 @@ const formatTime = value => value ? new Date(value).toLocaleString('zh-CN') : '�
       <ul v-if="rules" class="rule-notes">
         <li v-for="(text, key) in rules.sections" :key="key"><strong>{{ key }}</strong>：{{ text }}</li>
       </ul>
-      <textarea v-model="rulesText" class="rules-editor" rows="14" spellcheck="false"></textarea>
+      <div class="rule-mode">
+        <div class="ui-segmented">
+          <button :class="{ active: ruleMode === 'form' }" @click="ruleMode = 'form'">分区表单</button>
+          <button :class="{ active: ruleMode === 'json' }" @click="ruleMode = 'json'">高级 JSON</button>
+        </div>
+      </div>
+      <div v-if="ruleMode === 'form' && ruleForm" class="rule-form">
+        <div class="rule-group">
+          <h4>编码与分类</h4>
+          <label class="inline-check"><input v-model="ruleForm.code.trim" type="checkbox" /> 编码去空格</label>
+          <label class="inline-check"><input v-model="ruleForm.code.uppercase" type="checkbox" /> 编码统一大写（保留 1K2235(a) 这类后缀）</label>
+          <label class="inline-check"><input v-model="ruleForm.category.stripIndexPrefix" type="checkbox" /> 任务分类去掉「1、」序号前缀</label>
+        </div>
+        <div class="rule-group">
+          <h4>部门桶</h4>
+          <label class="field-label">处理方式
+            <select v-model="ruleForm.buckets.mode">
+              <option value="skip">跳过，不创建项目</option>
+              <option value="import">作为项目导入</option>
+            </select>
+          </label>
+          <label class="inline-check"><input v-model="ruleForm.buckets.skipNonAscii" type="checkbox" /> 非编码名称（含中文或空格）也按部门桶处理</label>
+          <label class="field-label">部门桶名单（每行一个）
+            <textarea v-model="bucketNamesText" rows="6"></textarea>
+          </label>
+        </div>
+        <div class="rule-group">
+          <h4>导入窗口与状态</h4>
+          <label class="field-label">只导入该日期之后有工时记录的任务
+            <input v-model="ruleForm.window.from" type="date" />
+          </label>
+          <label class="inline-check"><input v-model="ruleForm.window.includeUnfinished" type="checkbox" /> 未完成的任务不受窗口限制</label>
+          <label class="field-label">视为已完成的状态（用「、」分隔）
+            <input v-model="doneStatusesText" placeholder="任务完成" />
+          </label>
+        </div>
+        <div class="rule-group">
+          <h4>负责人</h4>
+          <label class="field-label">离职姓名识别关键字
+            <input v-model="ruleForm.assignee.resignedKeyword" placeholder="离职" />
+          </label>
+          <p class="muted">姓名先查「姓名映射」，再按平台用户显示名精确匹配；匹配不到只保留姓名快照。</p>
+        </div>
+      </div>
+      <textarea v-else v-model="rulesText" class="rules-editor" rows="14" spellcheck="false"></textarea>
       <div class="rule-actions">
         <span class="muted">保存后版本递增，历史导入记录仍保留当时的规则版本。</span>
         <button class="btn btn-primary" :disabled="busy" @click="saveRules">保存规则</button>
@@ -242,6 +311,14 @@ const formatTime = value => value ? new Date(value).toLocaleString('zh-CN') : '�
 .cell-file { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cell-action { text-align: right; }
 .rule-notes { margin: 0 0 12px; padding-left: 18px; color: #5f6f87; font-size: 11px; line-height: 1.7; }
+.rule-mode { margin-bottom: 14px; }
+.rule-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.rule-group { padding: 14px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-muted); }
+.rule-group h4 { margin: 0 0 10px; color: #42536d; font-size: 13px; }
+.rule-group .inline-check { display: flex; margin-bottom: 8px; }
+.rule-group .field-label { margin-bottom: 10px; }
+.rule-group textarea, .rule-group input[type="date"], .rule-group input:not([type="checkbox"]), .rule-group select { width: 100%; min-height: 34px; padding: 6px 9px; border: 1px solid var(--line-strong); border-radius: 8px; background: #fff; color: var(--ink); font-size: 12px; }
+@media (max-width: 900px) { .rule-form { grid-template-columns: 1fr; } }
 .rules-editor { width: 100%; padding: 11px 13px; border: 1px solid #dce3ed; border-radius: 10px; background: #fbfcfe; color: #33445f; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.55; }
 .rule-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; }
 </style>
