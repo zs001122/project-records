@@ -3,7 +3,8 @@
 - 制定日期：2026-12-08
 - 关联文档：`需求深化.md`（第二版，2026-12-03）、`开发计划.md`、`开发进度记录.md`、`CHANGELOG.md`
 - 需求来源：`需求深化.md` + 2026-12-08 任继光（Ray）在企微群对「GVS 知识库」分阶段实施的说明
-- 文档状态：开发计划稿；**本次未修改代码**
+- 数据核对：2026-12-08 对 `/data/casdoor_app/ds1201_project_task_export` 的 techexcel 导出数据做了字段、项目编码、负责人匹配分析，结果见附录 A
+- 文档状态：开发计划稿（第 2 版，补充 techexcel 数据核对结论）；**本次未修改代码**
 - 任务编号前缀 `KB-`，与 `开发计划.md` 中的 `BE-/FE-/QA-` 编号并行，不重复
 
 ## 0. 定位与结论
@@ -23,7 +24,7 @@
 | --- | --- | --- | --- |
 | 分多个阶段，第一阶段是信息收集，IT 吴工协助收集，同时方便查阅、分析 | 只有产品特征一种记录；有按项目的时间轴和看板 | 记录种类单一、无全文检索、维度固定 | KB-20、KB-31、KB-50、KB-51 |
 | 所有入口以企业微信为入口 | 企微工作台 H5 + Casdoor SSO 已可用 | 仅页面入口，没有群内入口 | KB-01、KB-02 |
-| 同时导入 techexcel 的项目和任务关系 | 项目由管理员手工建，无任务概念 | 无 techexcel 对接、无任务表 | KB-10～14 |
+| 同时导入 techexcel 的项目和任务关系 | 项目由管理员手工建，无任务概念；平台只有 2 个示例项目 | 无 techexcel 对接、无任务表；数据源已确认为 DS1201 视图导出（附录 A） | KB-10～15 |
 | 项目成员可以在企业微信群里记录研发过程的所有信息 | 只能在 H5 编辑器填写 | 无群消息采集、无群与项目绑定 | KB-02～05 |
 | 滚动跟进的信息用表格/共享表格，其余信息全部通过平台收集 | 平台不知道哪些信息留在了表格里 | 无采集范围约定、无表格登记 | KB-21、KB-22 |
 | 定期整理所有信息的维度，开放接口给研发做横向评审、评估 | `/api/dashboard` 只按权限裁剪统计；对外只有个人 MCP 令牌 | 无维度定义、无定期快照、无面向研发的只读接口 | KB-30～33 |
@@ -35,7 +36,7 @@
 ### 2.1 本阶段做
 
 - 企微入口确认：工作台 H5 入口可用，群内可通过机器人记录。
-- techexcel 项目与任务关系导入，记录可关联任务。
+- techexcel 项目与任务关系导入（数据源为 DS1201 库 `dbo.view_new_EngineerLook_TD` 的导出文件），项目主数据以 techexcel 为准，记录可关联任务。
 - 研发过程信息分类，扩展记录类型，并明确哪些信息留在表格。
 - 群消息 → 待归类 → 正式记录的采集流程。
 - 数据维度定义、定期整理、面向研发的只读开放接口。
@@ -47,7 +48,8 @@
 - 评审流程、评审单、评估报告（阶段 2）。
 - 知识经验记录类型开放（`record.knowledge_experience.*` 继续关闭，阶段 3）。
 - 企微会话内容存档（涉及付费与合规，见第 10 节）。
-- techexcel 反向写入；平台不修改 techexcel 数据。
+- techexcel 反向写入；平台不修改 techexcel 数据。平台不直连 DS1201 数据库，只读取导出文件（直连需要数据库账号和网络策略，另行评估）。
+- 部门任务、共享平台桶是否进入平台（见附录 A.3，待确认）。
 - 消息订阅、主动推送到企微群。
 
 ### 2.3 信息分类原则
@@ -69,9 +71,10 @@
 | `local_users` | 调整 | `wecom_user_id`(可空，唯一索引) | 群消息发送人映射到平台本地用户 |
 | `wecom_groups`(新) | 新增 | `chat_id`、`name`、`project_code`、`bound_by`、`status`、`created_at` | 企微群与项目一对一绑定；一个项目可绑多个群 |
 | `ingest_messages`(新) | 新增 | `id`、`chat_id`、`msgid`(唯一)、`sender_wecom_id`、`sender_name`、`content`、`media`(JSON)、`received_at`、`status`(`pending`/`accepted`/`ignored`)、`record_id`、`handled_by`、`handled_at` | 群消息暂存；成员确认后生成正式记录 |
-| `tasks`(新) | 新增 | `techexcel_task_id`(唯一)、`project_code`、`title`、`status`、`assignee_id`、`source_updated_at`、`synced_at` | techexcel 任务只读镜像 |
-| `projects` | 调整 | `techexcel_project_key`(可空)、`archived`(默认 0) | 项目编码与 techexcel 项目对齐；归档代替删除 |
-| `sync_runs`(新) | 新增 | `id`、`source`(`techexcel`/`wecom_users`)、`started_at`、`finished_at`、`inserted`、`updated`、`skipped`、`errors`(JSON) | 每次导入留痕，失败可解释 |
+| `tasks`(新) | 新增 | `project_code`、`techexcel_bug_id`、`title`、`category`、`status`、`priority`、`milestone`、`milestone_stage`、`business_unit`、`assignee_ids`(JSON，本地 `user_id`)、`assignee_names`(快照)、`plan_start`、`plan_end`、`actual_end`、`est_hours`、`spent_hours`、`source_updated_at`、`synced_at` | techexcel 任务只读镜像；主键 `(project_code, techexcel_bug_id)`，与附录 A.2 一致 |
+| `projects` | 调整 | `techexcel_project_key`(可空)、`techexcel_name`(可空)、`business_unit`(可空)、`archived`(默认 0) | 项目编码即 techexcel `项目代码ID`；`techexcel_name` 保留原始全名（含负责人、立项状态） |
+| `sync_runs`(新) | 新增 | `id`、`source`(`techexcel`/`wecom_users`)、`input_file`、`file_sha256`、`started_at`、`finished_at`、`inserted`、`updated`、`skipped`、`unmatched_assignees`(JSON)、`errors`(JSON) | 每次导入留痕；同一文件（哈希相同）不重复导入；未匹配负责人清单可查 |
+| `name_aliases`(新) | 新增 | `source`(`techexcel`)、`raw_name`(如 `伍建猷（离职）`)、`user_id`(可空) | 姓名到本地用户的手工映射；`user_id` 为空表示确认不映射 |
 | `spread_links`(新) | 新增 | `id`、`project_code`、`name`、`url`、`owner_id`、`note`、`created_at` | 登记留在表格里的滚动跟进信息 |
 | `standards`(新) | 新增 | `id`、`code`(如 `HW-SCH`)、`name`、`current_version`、`status`、`updated_at` | 标准文档 |
 | `standard_clauses`(新) | 新增 | `id`、`standard_id`、`version`、`clause_no`(如 `2.1`)、`title`、`content`、`created_at` | 条款按版本保存；`(standard_id, version, clause_no)` 唯一 |
@@ -93,13 +96,16 @@
 
 ### 4.2 techexcel 项目与任务导入（B）
 
+数据源已确认：TechExcel 的 DS1201 库视图 `dbo.view_new_EngineerLook_TD`，由 IT 侧用 `export_project_tasks.py` 导出 CSV；平台只读导出文件，字段映射和核对结果见附录 A。
+
 | 编号 | 任务 | 涉及文件 | 依赖 | 验收点 |
 | --- | --- | --- | --- | --- |
-| KB-10 | 对接方式确认与适配器 | 新建 `server/techexcel.js` | 待确认 2 | API 或导出文件二选一，适配器输出统一的项目/任务数组 |
-| KB-11 | 任务表与导入任务 | `server/db.js`、`server/jobs.js`、`server/index.js` | KB-10 | 按 `techexcel_task_id` 幂等 upsert；每次写 `sync_runs` |
-| KB-12 | 项目编码对齐 | `server/techexcel.js`、`server/index.js` | KB-11 | 已存在项目写入 `techexcel_project_key`；未匹配项目列入待处理清单，不自动新建 |
-| KB-13 | 记录关联任务 | `server/index.js`、`web/src/components/RecordEditor.vue` | KB-11 | `task_id` 可选；校验任务属于该项目 |
-| KB-14 | 项目详情展示任务 | `web/src/views/ProjectDetail.vue` | KB-13 | 可按任务筛选记录 |
+| KB-10 | CSV 导入适配器 | 新建 `server/techexcel.js`（解析 UTF-8 BOM CSV、按附录 A.2 映射字段、校验） | 无 | 读取 `项目任务关系_按项目任务去重.csv`；列缺失或编码错误时整批拒绝并说明原因 |
+| KB-11 | 任务表、项目主数据写入与导入任务 | `server/db.js`、`server/jobs.js`、`server/index.js` | KB-10 | 按 `(项目代码ID, BugID)` 幂等 upsert；新项目自动创建（`code=项目代码ID`），已存在项目只补 `techexcel_*` 字段、不覆盖负责人；每次写 `sync_runs` |
+| KB-12 | 项目编码规范化与部门桶处理 | `server/techexcel.js` | KB-10 | 编码统一大写；`1K2235(a)` 这类带后缀编码保留原样；22 个非编码桶按附录 A.3 规则处理并写入 `sync_runs.skipped` |
+| KB-13 | 负责人姓名映射 | `server/techexcel.js`、`server/index.js`、`AdminPanel.vue` | KB-11 | 按附录 A.4 规则映射到 `local_users.id`；未匹配的进 `name_aliases` 待管理员处理；`assignee_names` 始终保留快照 |
+| KB-14 | 记录关联任务 | `server/index.js`、`web/src/components/RecordEditor.vue` | KB-11 | `task_id` 可选；校验任务属于该项目；按标题搜索任务 |
+| KB-15 | 项目详情展示任务与导入入口 | `web/src/views/ProjectDetail.vue`、`AdminPanel.vue` | KB-11/13 | 项目内可按状态/负责人筛选任务；管理员可上传 CSV 触发导入并查看 `sync_runs` 结果 |
 
 ### 4.3 信息分类与采集范围（C）
 
@@ -139,7 +145,7 @@
 | 编号 | 任务 | 产出 | 依赖 | 验收点 |
 | --- | --- | --- | --- | --- |
 | KB-60 | 企微回调与待归类测试 | `tests/wecom.mjs` | KB-02～06 | 签名、重复消息、未绑定群、映射失败 |
-| KB-61 | techexcel 导入测试 | `tests/techexcel.mjs` | KB-10～14 | 幂等、未匹配项目、失败写 `sync_runs` |
+| KB-61 | techexcel 导入测试 | `tests/techexcel.mjs`，夹具取自真实导出文件的抽样 | KB-10～15 | 幂等（重复导入不新增）、带后缀编码、部门桶跳过、离职/未匹配负责人进 `name_aliases`、同一文件哈希不重复导入 |
 | KB-62 | 标准库与开放接口测试 | `tests/standards.mjs`、`tests/open-api.mjs` | KB-32、KB-40～42 | 条款版本、越权令牌、限流、脱敏 |
 | KB-63 | 试点验收 | 验收记录 | 全部 | 在真实企微环境逐项核对第 8 节 |
 
@@ -150,7 +156,7 @@
   └─ KB-20 记录类型扩展 ── KB-22 采集范围指引
        ├─ KB-30 维度定义 ── KB-31 定期快照 ── KB-51 看板增强
        └─ KB-50 检索筛选
-KB-10/11 techexcel 适配器与任务表 ── KB-12 项目对齐 ── KB-13 记录关联 ── KB-14 详情展示
+KB-10 CSV 适配器 ── KB-11 任务与项目写入 ── KB-12 编码/部门桶 ── KB-13 姓名映射 ── KB-14 记录关联 ── KB-15 详情与导入入口
 KB-40 标准库 ── KB-41 版本 ── KB-42 记录引用 ── KB-43 管理页
 KB-02 机器人回调 ── KB-03 群绑定 ── KB-04 用户映射 ── KB-05 待归类 ── KB-06 图片
 KB-32 开放接口（依赖 KB-30、KB-40）── KB-33 文档
@@ -158,14 +164,14 @@ KB-21 表格登记可随时做
 KB-60～63 随模块完成同步补
 ```
 
-KB-10（techexcel）和 KB-40（标准库）不依赖企微回调，可以先开始；KB-02 需要先完成第 10 节待确认 1。
+KB-10（techexcel CSV 导入）和 KB-40（标准库）不依赖企微回调，可以先开始；KB-02 需要先完成第 10 节待确认 1。
 
 ## 6. 排期估算
 
 | 模块 | 估算 | 说明 |
 | --- | --- | --- |
 | A 企微入口与群采集 | 6～8 人日 | 回调、绑定、映射、待归类、图片 |
-| B techexcel 导入 | 4～5 人日 | 取决于 API 或文件导出 |
+| B techexcel 导入 | 4～5 人日 | 数据源和导出文件已有；主要是 CSV 导入、项目自动创建、姓名映射 |
 | C 信息分类与采集范围 | 2～3 人日 | 类型扩展、表格登记、指引 |
 | D 维度与开放接口 | 5～6 人日 | 维度、快照、接口、文档 |
 | E 标准库基础版 | 5～6 人日 | 表、录入、版本、引用、页面 |
@@ -216,7 +222,10 @@ KB-10（techexcel）和 KB-40（标准库）不依赖企微回调，可以先开
 | 风险 | 应对 |
 | --- | --- |
 | 企微机器人无法接收群消息或权限不足 | 先完成第 10 节待确认 1；备选方案是 H5「转发到平台」和分享入口，不阻塞其他模块 |
-| techexcel 无可用 API，只能导出文件 | 适配器支持文件导入；导出频率由 IT 吴工确认 |
+| techexcel 无可用 API，只能导出文件 | 数据源已确认走导出文件；导出频率由 IT 侧确认，平台按文件哈希防止重复导入 |
+| 导出文件 5.9 万行、765 个项目一次全量进入平台 | 第一次导入按时间窗口裁剪（附录 A.5 建议 2025 年起）；历史任务保留在导出文件中，需要时再补 |
+| 负责人是中文姓名，78 人无法自动匹配（63 人标注离职） | `assignee_names` 保留快照；未匹配的进 `name_aliases` 由管理员处理；离职人员不创建用户 |
+| 部门桶（硬件共享平台、工业设计部等）混在项目代码里 | 按附录 A.3 规则识别；默认不导入为项目，待确认后决定是否作为「部门任务」维度 |
 | 群消息量大于成员确认意愿，待归类堆积 | 每周看待归类数量；支持批量确认；超过阈值提醒项目经理 |
 | 标准条款编号格式不统一 | 录入时校验编号；提供编号规则说明（待确认 5） |
 | 开放接口被滥用或数据外泄 | 令牌按人发放、限定项目、限流、审计；默认脱敏 |
@@ -226,10 +235,98 @@ KB-10（techexcel）和 KB-40（标准库）不依赖企微回调，可以先开
 ## 10. 待确认输入
 
 1. **企微群采集方式**：企微版本是否支持机器人接收群消息回调；是否具备会话存档许可（本计划不依赖会话存档）。
-2. **techexcel 访问方式**：是否有 API 及凭据；否则由谁、多久导出一次项目/任务表。
+2. **techexcel 导入范围**（数据源已确认，见附录 A）：首次导入的时间窗口（建议 2025 年起）；22 个部门桶是否进入平台；导出文件由谁、多久更新一次。
 3. **记录类型清单**：第一阶段需要哪些类型（本计划暂定产品特征、设计决策、问题与处理、测试结果、评审结论、设计变更）及各自必填项。
 4. **留在表格的信息清单**：哪些共享表格属于滚动跟进信息，负责人是谁。
 5. **评审标准清单与编号规则**：首批入库的标准文档、版本和条款编号格式。
 6. **开放接口使用方与数据范围**：哪些研发角色需要访问，是否允许返回作者姓名。
 7. **维度整理频率**：每日或每周。
 8. **第一阶段试点项目**名单和 IT 吴工、任继光两方的验收人。
+
+## 附录 A　techexcel（DS1201）导出数据核对结果
+
+核对时间：2026-12-08。数据目录：`/data/casdoor_app/ds1201_project_task_export`，含 `数据库梳理.md`、导出脚本 `export_project_tasks.py` 和两份 CSV（UTF-8 with BOM）。平台数据库只做了只读查询，用于比对本地用户和现有项目。
+
+### A.1 数据源与文件
+
+| 项 | 内容 |
+| --- | --- |
+| 来源系统 | TechExcel（DS1201，SQL Server 2016），视图 `dbo.view_new_EngineerLook_TD`，25 个字段 |
+| 导出方式 | `export_project_tasks.py` 用 `rpt_all` 账号读取视图；密码只通过环境变量 `DS1201_DB_PASSWORD` 传入 |
+| `项目任务关系_原始明细.csv` | 58,830 行，一人一行；6 个 `BugID` 出现 2 次 |
+| `项目任务关系_按项目任务去重.csv` | 58,824 行，按 `项目代码ID + BugID` 聚合；多负责人用「、」合并，花费工时求和，预计工时取最大值 |
+| 平台采用 | **只读去重文件**；`(项目代码ID, BugID)` 作为任务唯一键 |
+
+### A.2 字段映射
+
+| 导出字段 | 平台字段 | 处理规则 |
+| --- | --- | --- |
+| `项目代码ID` | `projects.code`、`tasks.project_code` | 去空格、统一大写；作为项目编码 |
+| `项目代码名称` | `projects.techexcel_name` | 保留原始全名；平台显示名可另行维护 |
+| `BugID` | `tasks.techexcel_bug_id` | 与项目编码组合唯一 |
+| `任务标题` | `tasks.title` | 非空 |
+| `任务分类` | `tasks.category` | 去掉「1、」序号前缀后存储，如「项目任务」「部门任务-其他」 |
+| `任务状态` | `tasks.status` | 原值存储；「任务完成」视为已完成 |
+| `优先级` | `tasks.priority` | 原值存储；导出中混有 `1`/`2`/`正常维护`/`stop`/空值，不做归一化 |
+| `所属里程碑`、`里程碑阶段` | `tasks.milestone`、`tasks.milestone_stage` | 可空；作为阶段维度 |
+| `对应事业部` | `tasks.business_unit`、`projects.business_unit` | 可空 |
+| `任务负责人` | `tasks.assignee_ids`、`tasks.assignee_names` | 姓名快照保留；ID 按附录 A.4 映射 |
+| `任务创建人`、`岗位`、`部门`、`组别` | 暂不存储 | 需要时再加列 |
+| `BugCurrentOA`、`oldCurrentOA` | 暂不存储 | 是 OA 工号（如 `18000145`），不是 Casdoor 账号；平台 `local_users` 没有工号字段 |
+| `计划开始时间`、`计划完成时间`、`实际完成时间` | `tasks.plan_start`、`plan_end`、`actual_end` | 日期 |
+| `预计工时(h)`、`总花费工时(h)` | `tasks.est_hours`、`spent_hours` | 数值 |
+| `最晚操作工时时间` | `tasks.source_updated_at` | 用于增量判断 |
+
+### A.3 项目编码情况
+
+| 项 | 数量 | 说明 |
+| --- | ---: | --- |
+| `项目代码ID` 总数 | 787 | |
+| 符合编码规则（字母/数字 + 字母 + 4 位数字） | 765 | 如 `1A2601`、`GE2030` |
+| 带后缀变体 | 约 8 | 如 `1K2235(a)`、`3v2524`（小写）、`4K23AA`；保留原样，仅统一大写 |
+| 非编码的部门/平台桶 | 14 | `硬件共享平台`、`软件共享平台`、`工业设计部`、`温控器`、`TFT屏`、`质量中心`、`可视对讲`、`医护对讲`、`智能屏`、`智能控制系统`、`项目管理部`、`新产品孵化`、`KNX认证测试`、`新建项目 项目类别20261016V5` |
+| 桶内任务行 | 约 1.3 万 | 主要来自「6、部门任务-其他」 |
+
+建议规则（待确认）：
+
+1. 765 个编码项目自动创建为平台项目，`code` 即 `项目代码ID`；`owners` 留空，由项目经理或管理员在平台内配置（techexcel 没有六类负责人字段）。
+2. 部门桶默认**不**创建为项目，其任务写入 `sync_runs.skipped`；若后续需要「部门任务」维度，再作为独立类型导入。
+3. 同一编码多个名称（`GE2030` 3 个、`GE2110` 2 个）以最新 `最晚操作工时时间` 的名称为准。
+4. 平台现有 `DEMO-001`、`TEST-001` 不受影响。
+
+### A.4 负责人匹配
+
+导出中有 235 个不同负责人姓名，与平台 `local_users.display_name` 比对：
+
+| 结果 | 人数 | 说明 |
+| --- | ---: | --- |
+| 精确匹配 | 157 | 无重名；其中 active 122 人、inactive 35 人（部门过滤后非研发中心） |
+| 未匹配：姓名标注离职 | 63 | 如 `伍建猷（离职）`；不创建用户，只保留姓名快照 |
+| 未匹配：其他 | 15 | `Admin`、吴家活、张玲、李坤生、李超杰、杨浩、林桂烁、林萍、梁怡凡、童建彬、胡艳艳、蒋宁汐、谭杰仁、陈星、韦敏庆；需管理员确认是否为在职人员或别名 |
+
+映射规则：
+
+1. 姓名去空格后精确匹配 `display_name`；匹配到 active 用户写入 `assignee_ids`。
+2. 匹配到 inactive 用户：写入 `assignee_ids`，但该用户不能登录平台；任务仍显示姓名快照。
+3. 含「离职」的姓名：不映射，记录到 `name_aliases`，`user_id` 为空。
+4. 其他未匹配姓名：记录到 `name_aliases` 待处理，管理员可在界面指定用户或标记为不映射。
+5. `BugCurrentOA` 是工号，不能用于匹配；若将来 `local_users` 增加工号字段，可改为工号匹配以规避重名风险。
+
+### A.5 数据量与导入窗口
+
+| 指标 | 数值 |
+| --- | ---: |
+| 任务行 | 58,824 |
+| 已完成 | 56,156 |
+| 未完成 | 2,668（新任务 2,151、执行中 239、审批中 255、挂起 23 等） |
+| 2025 年起有工时记录的任务 | 24,782（2025 年 10,717、2026 年 13,026、2027 年 1,039） |
+| 2025 年起且负责人为平台 active 用户的任务 | 14,951，涉及 397 个项目 |
+| 负责人为 active 用户的任务（全部年份） | 34,465 |
+
+建议首次导入只取 `最晚操作工时时间 ≥ 2025-01-01` 的任务（约 2.5 万行，其中负责人为平台在职用户的约 1.5 万行），并导入全部未完成任务；更早的历史任务（2022～2024 年约 3.4 万行）留在导出文件里，需要时再按窗口补导。每次导入写 `sync_runs`，并按文件 SHA-256 去重。
+
+### A.6 对原计划的影响
+
+- `需求深化.md` 第 4 节和第 13 节的「源库表结构待确认」可以关闭：项目主数据来源就是本视图，但只有项目编码和名称，没有六类负责人，负责人仍需在平台内配置。
+- `开发计划.md` 1.2「项目源库自动同步不在本期」需要改为「按导出文件导入」。
+- `开发进度记录.md` 第 7 节「项目源库表结构」同步更新。
