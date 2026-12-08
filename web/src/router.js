@@ -5,6 +5,7 @@ import { reactive } from 'vue';
 const ROUTES = [
   { name: 'dashboard', pattern: /^\/dashboard$/ },
   { name: 'projects', pattern: /^\/projects$/ },
+  { name: 'guide', pattern: /^\/guide$/ },
   { name: 'project', pattern: /^\/projects\/([^/]+)$/, params: ['code'] },
   { name: 'admin', pattern: /^\/admin(?:\/([^/]+))?$/, params: ['section'] }
 ];
@@ -42,6 +43,7 @@ function parse() {
 export function buildHash({ name, params = {}, query = {} }) {
   let path = '/dashboard';
   if (name === 'projects') path = '/projects';
+  else if (name === 'guide') path = '/guide';
   else if (name === 'project') path = `/projects/${encodeURIComponent(params.code)}`;
   else if (name === 'admin') path = params.section ? `/admin/${params.section}` : '/admin';
   const search = new URLSearchParams();

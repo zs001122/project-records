@@ -5,6 +5,7 @@ import { route, updateQuery } from '../router.js';
 import RecordEditor from '../components/RecordEditor.vue';
 import Timeline from '../components/Timeline.vue';
 import ReportPanel from '../components/ReportPanel.vue';
+import SpreadLinkPanel from '../components/SpreadLinkPanel.vue';
 import UiTabs from '../components/ui/UiTabs.vue';
 import UiTable from '../components/ui/UiTable.vue';
 import UiPager from '../components/ui/UiPager.vue';
@@ -14,7 +15,7 @@ import UiModal from '../components/ui/UiModal.vue';
 import UiEmptyState from '../components/ui/UiEmptyState.vue';
 import UserAvatar from '../components/ui/UserAvatar.vue';
 import AppIcon from '../components/ui/AppIcon.vue';
-import { taskStatusTone } from '../domain/recordTypes.js';
+import { taskStatusTone, writableRecordTypes, readableRecordTypes, anyTimelineReadable, anyTypeReadableMine } from '../domain/recordTypes.js';
 import { formatDate, formatHours } from '../domain/format.js';
 import { toastError, toastSuccess } from '../domain/toast.js';
 
@@ -22,17 +23,20 @@ const props = defineProps({ project: Object, user: Object, sections: Array });
 const emit = defineEmits(['back']);
 
 const feature = key => !!props.project?.features?.[key];
-const canMine = computed(() => (props.project?.writable.length || 0) > 0 && feature('record.product_feature.read.mine'));
-const canTimeline = computed(() => feature('timeline.product_feature.read.all'));
+const canMine = computed(() => (props.project?.writable.length || 0) > 0 && anyTypeReadableMine(props.project));
+const canTimeline = computed(() => anyTimelineReadable(props.project));
 const canReport = computed(() => feature('report.view'));
-const canWrite = computed(() => feature('record.product_feature.write'));
+const canWrite = computed(() => writableRecordTypes(props.project).length > 0);
 const canAppend = computed(() => feature('timeline.product_feature.append'));
 const canTasks = computed(() => feature('task.read'));
+const editorTypes = computed(() => writableRecordTypes(props.project));
+const readableTypes = computed(() => readableRecordTypes(props.project));
 
 const tabs = computed(() => [
   ...(canMine.value ? [{ key: 'mine', label: '我的板块' }] : []),
   ...(canTimeline.value ? [{ key: 'timeline', label: '项目时间轴' }] : []),
   ...(canTasks.value ? [{ key: 'tasks', label: '项目任务' }] : []),
+  { key: 'links', label: '表格链接' },
   ...(canReport.value ? [{ key: 'report', label: '风险分析报告' }] : [])
 ]);
 const defaultTab = computed(() => tabs.value[0]?.key || '');
@@ -52,7 +56,7 @@ const deleting = ref(null);
 
 // 记录列表：我的板块与时间轴共用接口，支持筛选与分页
 const records = reactive({ rows: [], total: 0, page: 1, pageSize: 10, loading: false, error: '' });
-const recordFilters = reactive({ q: '', section: '', taskId: '', order: 'desc', from: '', to: '' });
+const recordFilters = reactive({ q: '', section: '', taskId: '', type: 'all', order: 'desc', from: '', to: '' });
 const taskOptions = ref([]);
 
 async function loadTaskOptions() {
@@ -72,6 +76,7 @@ async function loadRecords(reset = false) {
     const params = {
       q: recordFilters.q,
       taskId: recordFilters.taskId,
+      type: recordFilters.type,
       order: recordFilters.order,
       from: recordFilters.from,
       to: recordFilters.to,
@@ -134,7 +139,7 @@ async function loadTasks(reset = false) {
   }
 }
 
-watch(() => [recordFilters.q, recordFilters.section, recordFilters.taskId, recordFilters.order, recordFilters.from, recordFilters.to], () => loadRecords(true));
+watch(() => [recordFilters.q, recordFilters.section, recordFilters.taskId, recordFilters.type, recordFilters.order, recordFilters.from, recordFilters.to], () => loadRecords(true));
 watch(activeSection, () => { if (tab.value === 'mine') loadRecords(true); });
 watch(() => [taskFilters.status, taskFilters.assignee, taskFilters.q, taskFilters.sort, taskFilters.dir], () => loadTasks(true));
 watch(tab, () => { loadRecords(); loadTasks(); });
@@ -144,7 +149,7 @@ watch(() => props.project?.code, () => {
   editing.value = null;
   records.page = 1;
   tasks.page = 1;
-  Object.assign(recordFilters, { q: '', section: '', taskId: '', order: 'desc', from: '', to: '' });
+  Object.assign(recordFilters, { q: '', section: '', taskId: '', type: 'all', order: 'desc', from: '', to: '' });
   Object.assign(taskFilters, { status: '', assignee: '', q: '', sort: '', dir: 'desc' });
   loadTaskOptions();
   loadRecords();
@@ -249,6 +254,10 @@ function openTask(taskId) {
 
         <UiToolbar :search="recordFilters.q" placeholder="搜索记录内容或提交人" @update:search="recordFilters.q = $event">
           <template #filters>
+            <select v-model="recordFilters.type">
+              <option value="all">全部类型</option>
+              <option v-for="item in readableTypes" :key="item.key" :value="item.key">{{ item.label }}</option>
+            </select>
             <select v-if="tab === 'timeline'" v-model="recordFilters.section">
               <option value="">全部板块</option>
               <option v-for="section in sections" :key="section.key" :value="section.key">{{ section.label }}</option>
@@ -355,6 +364,7 @@ function openTask(taskId) {
       />
     </section>
 
+    <SpreadLinkPanel v-else-if="tab === 'links'" :project="project" />
     <ReportPanel v-else-if="tab === 'report'" :project="project" />
     <UiEmptyState v-else icon="alert" title="当前账号在此项目没有已开放的功能" />
 
@@ -368,6 +378,7 @@ function openTask(taskId) {
         :project-code="project.code"
         :section="editing.section"
         :initial="editing.record"
+        :types="editorTypes"
         @saved="onSaved"
         @cancel="editing = null"
       />

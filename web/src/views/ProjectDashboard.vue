@@ -9,7 +9,7 @@ import UiEmptyState from '../components/ui/UiEmptyState.vue';
 import UserAvatar from '../components/ui/UserAvatar.vue';
 import AppIcon from '../components/ui/AppIcon.vue';
 import { formatDateTime, formatNumber } from '../domain/format.js';
-import { taskStatusTone } from '../domain/recordTypes.js';
+import { taskStatusTone, recordTypeLabel, recordTypeTone } from '../domain/recordTypes.js';
 
 const props = defineProps({ ctx: { type: Object, required: true } });
 const emit = defineEmits(['open']);
@@ -23,6 +23,7 @@ const sort = ref({ key: 'lastRecordAt', dir: 'desc' });
 
 const sectionMax = computed(() => Math.max(1, ...(data.value?.sectionDistribution || []).map(item => item.count)));
 const taskStatusMax = computed(() => Math.max(1, ...(data.value?.taskStatusDistribution || []).map(item => item.count)));
+const recordTypeMax = computed(() => Math.max(1, ...(data.value?.recordTypeDistribution || []).map(item => item.count)));
 const trendPoints = computed(() => (data.value?.trend || []).map(item => ({ label: item.date, value: item.count })));
 const trendTotal = computed(() => (data.value?.trend || []).reduce((sum, item) => sum + item.count, 0));
 const columns = [
@@ -102,6 +103,7 @@ const percent = (value, max) => `${Math.round(value / max * 100)}%`;
         <UiStatCard label="产品特征记录" :value="formatNumber(data.totals.records)" icon="report" tone="green" :note="`${data.totals.contributors} 位提交人`" />
         <UiStatCard label="任务总数" :value="formatNumber(data.totals.tasks)" icon="task" tone="purple" :note="`未完成 ${formatNumber(data.totals.openTasks)} 条`" />
         <UiStatCard label="风险分析报告" :value="formatNumber(data.totals.reports)" icon="book" tone="amber" note="按当前账号可见范围统计" />
+        <UiStatCard label="滚动跟进表格" :value="formatNumber(data.totals.spreadLinks)" icon="link" note="平台只登记链接，内容留在共享表格" />
       </div>
 
       <div class="dashboard-grid">
@@ -126,6 +128,22 @@ const percent = (value, max) => `${Math.round(value / max * 100)}%`;
             <div v-for="item in data.sectionDistribution" :key="item.key" class="bar-row">
               <span class="bar-label">{{ item.label }}</span>
               <div class="bar-track"><div class="bar-fill" :style="{ width: percent(item.count, sectionMax) }"></div></div>
+              <span class="bar-value">{{ item.count }}</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel dashboard-card">
+          <div class="panel-head">
+            <div>
+              <h3>记录类型分布</h3>
+              <p class="muted">六类研发过程记录的类型构成</p>
+            </div>
+          </div>
+          <div class="bar-chart">
+            <div v-for="item in data.recordTypeDistribution" :key="item.type" class="bar-row">
+              <span class="bar-label"><UiBadge :tone="recordTypeTone(item.type)">{{ recordTypeLabel(item.type) }}</UiBadge></span>
+              <div class="bar-track"><div class="bar-fill" :style="{ width: percent(item.count, recordTypeMax) }"></div></div>
               <span class="bar-value">{{ item.count }}</span>
             </div>
           </div>

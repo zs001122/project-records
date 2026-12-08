@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { db, getProjects, getProject, createProject, updateProject, now, UPLOAD_DIR, SECTIONS, SECTION_KEYS } from './db.js';
 import { resolveUser, casdoorEnabled, casdoorConfig, casdoorCallbackPath, clearSession, listLocalUsers, ensureLocalUserMigration, syncLocalUsersFromCasdoor } from './auth.js';
 import { projectPermissions, getSystemCapabilities, writeAudit, ALLOWED_CAPABILITIES, PROJECT_CAPABILITIES } from './permissions.js';
-import { featureEnabled, globalFeatures, projectFeatures, FEATURE_DEFAULTS, FEATURE_LABELS, listFeatureFlags } from './features.js';
+import { featureEnabled, globalFeatures, projectFeatures, FEATURE_DEFAULTS, FEATURE_LABELS, listFeatureFlags, RECORD_TYPE_KEYS } from './features.js';
 import { generateReport } from './ai.js';
 import { getMcpTokenStatus, issueMcpToken } from './mcp-tokens.js';
 import { runImport } from './techexcel/index.js';
@@ -76,8 +76,25 @@ const withAdmin = async (req, res, capability = 'admin:project') => {
   if (!featureOrFail(user, null, featureKey, res)) return null;
   return user;
 };
-const rowToRecord = r => ({ ...r, images: JSON.parse(r.images || '[]') });
+const rowToRecord = r => ({
+  ...r,
+  images: JSON.parse(r.images || '[]'),
+  tags: JSON.parse(r.tags || '[]'),
+  standard_refs: JSON.parse(r.standard_refs || '[]')
+});
 const publicUser = user => ({ id: user.id, name: user.name, businessRoles: user.businessRoles || [], isAdmin: !!user.isAdmin });
+
+// 标签：数组、去重、最多 10 个、单个不超过 20 字（KB-20）
+function normalizeTags(tags) {
+  if (tags === undefined || tags === null) return [];
+  if (!Array.isArray(tags)) throw new Error('标签格式不正确');
+  const clean = [...new Set(tags.map(tag => String(tag).trim()).filter(Boolean))];
+  if (clean.length > 10) throw new Error('单条记录最多 10 个标签');
+  for (const tag of clean) {
+    if (tag.length > 20) throw new Error('单个标签不超过 20 字');
+  }
+  return clean;
+}
 
 // 记录关联任务：任务必须属于同一项目，task_id 存 techexcel 任务号
 function resolveTask(projectCode, taskId) {
@@ -238,11 +255,12 @@ app.get('/api/dashboard', async (req, res) => {
   const user = await withUser(req, res); if (!user) return;
   const range = Number(req.query.range) === 30 ? 30 : 7;
   const onlyCode = String(req.query.projectCode || '').trim();
-  const allRecords = db.prepare("SELECT * FROM records WHERE type = 'product_feature' ORDER BY created_at DESC").all().map(rowToRecord);
+  const allRecords = db.prepare('SELECT * FROM records ORDER BY created_at DESC').all().map(rowToRecord);
   const allReports = db.prepare('SELECT id, project_code, created_at FROM reports').all();
   const projectStats = [];
   const visibleRecords = [];
   let reportCount = 0;
+  let spreadLinkTotal = 0;
 
   for (const project of getProjects()) {
     if (onlyCode && project.code !== onlyCode) continue;
@@ -258,6 +276,8 @@ app.get('/api/dashboard', async (req, res) => {
     visibleRecords.push(...records);
     reportCount += reports.length;
     const ownerCount = SECTIONS.filter(section => project.owners?.[section.key]?.id).length;
+    const spreadLinkCount = db.prepare('SELECT COUNT(*) AS count FROM spread_links WHERE project_code = ?').get(project.code).count;
+    spreadLinkTotal += spreadLinkCount;
     projectStats.push({
       code: project.code,
       name: project.name,
@@ -265,6 +285,7 @@ app.get('/api/dashboard', async (req, res) => {
       ownerTotal: SECTIONS.length,
       recordCount: records.length,
       reportCount: reports.length,
+      spreadLinkCount,
       lastRecordAt: records[0]?.created_at || null,
       canViewAll: canAll
     });
@@ -333,7 +354,8 @@ app.get('/api/dashboard', async (req, res) => {
       reports: reportCount,
       contributors: new Set(visibleRecords.map(record => record.author_id)).size,
       tasks: taskTotal,
-      openTasks: openTaskTotal
+      openTasks: openTaskTotal,
+      spreadLinks: spreadLinkTotal
     },
     sectionDistribution,
     recordTypeDistribution,
@@ -728,15 +750,24 @@ app.get('/api/projects/:code/records', async (req, res) => {
   const user = await withUser(req, res); if (!user) return;
   const ctx = withProject(user, req.params.code, res); if (!ctx) return;
   const type = String(req.query.type || 'product_feature');
-  if (!['product_feature', 'knowledge_experience'].includes(type)) return fail(res, 400, '未知记录种类');
+  if (type !== 'all' && !RECORD_TYPE_KEYS.includes(type)) return fail(res, 400, '未知记录种类');
   const allFeature = `timeline.${type}.read.all`;
   const mineFeature = `record.${type}.read.mine`;
-  const canAll = ctx.perm.canViewAll && featureEnabled(user, ctx.project, allFeature);
-  const canMine = ctx.perm.writable.length > 0 && featureEnabled(user, ctx.project, mineFeature);
+  // type=all 时按各类型开关取并集；指定类型时沿用该类型的读写开关
+  const canAll = ctx.perm.canViewAll && (type === 'all'
+    ? RECORD_TYPE_KEYS.some(key => featureEnabled(user, ctx.project, `timeline.${key}.read.all`))
+    : featureEnabled(user, ctx.project, allFeature));
+  const canMine = ctx.perm.writable.length > 0 && (type === 'all'
+    ? RECORD_TYPE_KEYS.some(key => featureEnabled(user, ctx.project, `record.${key}.read.mine`))
+    : featureEnabled(user, ctx.project, mineFeature));
   if (!canAll && !canMine) return fail(res, 403, '功能未开放或无权查看记录');
   const base = canAll
-    ? db.prepare('SELECT * FROM records WHERE project_code = ? AND type = ?').all(ctx.project.code, type)
-    : db.prepare('SELECT * FROM records WHERE project_code = ? AND type = ? AND author_id = ?').all(ctx.project.code, type, user.id);
+    ? (type === 'all'
+      ? db.prepare('SELECT * FROM records WHERE project_code = ?').all(ctx.project.code)
+      : db.prepare('SELECT * FROM records WHERE project_code = ? AND type = ?').all(ctx.project.code, type))
+    : (type === 'all'
+      ? db.prepare('SELECT * FROM records WHERE project_code = ? AND author_id = ?').all(ctx.project.code, user.id)
+      : db.prepare('SELECT * FROM records WHERE project_code = ? AND type = ? AND author_id = ?').all(ctx.project.code, type, user.id));
 
   const section = String(req.query.section || '').trim();
   const taskId = String(req.query.taskId || '').trim();
@@ -744,6 +775,7 @@ app.get('/api/projects/:code/records', async (req, res) => {
   const from = String(req.query.from || '').trim();
   const to = String(req.query.to || '').trim();
   const mine = String(req.query.mine || '') === '1';
+  const tag = String(req.query.tag || '').trim();
   const order = String(req.query.order || 'asc') === 'desc' ? 'desc' : 'asc';
   const page = Math.max(1, Number(req.query.page) || 1);
   const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize) || 50));
@@ -755,6 +787,7 @@ app.get('/api/projects/:code/records', async (req, res) => {
   if (from) rows = rows.filter(record => record.created_at.slice(0, 10) >= from);
   if (to) rows = rows.filter(record => record.created_at.slice(0, 10) <= to);
   if (q) rows = rows.filter(record => `${record.content} ${record.author_name}`.toLowerCase().includes(q));
+  if (tag) rows = rows.filter(record => JSON.parse(record.tags || '[]').includes(tag));
   rows = [...rows].sort((a, b) => order === 'desc'
     ? b.created_at.localeCompare(a.created_at)
     : a.created_at.localeCompare(b.created_at));
@@ -774,10 +807,10 @@ app.get('/api/projects/:code/records', async (req, res) => {
 // 新增记录（每次提交一条），可选关联本项目的一个 techexcel 任务
 app.post('/api/records', async (req, res) => {
   const user = await withUser(req, res); if (!user) return;
-  const { projectCode, section, content = '', images = [], type = 'product_feature', taskId = null } = req.body || {};
+  const { projectCode, section, content = '', images = [], type = 'product_feature', taskId = null, tags = [] } = req.body || {};
   const ctx = withProject(user, projectCode, res); if (!ctx) return;
   if (!SECTION_KEYS.includes(section)) return fail(res, 400, '未知板块');
-  if (!['product_feature', 'knowledge_experience'].includes(type)) return fail(res, 400, '未知记录种类');
+  if (!RECORD_TYPE_KEYS.includes(type)) return fail(res, 400, '未知记录种类');
   const directWrite = ctx.perm.writable.includes(section);
   const appendWrite = type === 'product_feature' && ctx.perm.canAppend;
   if (!directWrite && !appendWrite) return fail(res, 403, '无权在该板块填写');
@@ -792,17 +825,18 @@ app.post('/api/records', async (req, res) => {
 
   try {
     const task = resolveTask(ctx.project.code, taskId);
+    const cleanTags = normalizeTags(tags);
     const cleanImages = prepareRecordImages(user, images);
     const text = validateRecordContent(content, cleanImages);
     const t = now();
     const info = db.prepare(`INSERT INTO records
-      (project_code, section, type, content, images, author_id, author_name, created_at, updated_at, task_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(ctx.project.code, section, type, text, JSON.stringify(cleanImages), user.id, user.name, t, t, task ? task.techexcel_bug_id : null);
+      (project_code, section, type, content, images, author_id, author_name, created_at, updated_at, task_id, source, tags)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'web', ?)`)
+      .run(ctx.project.code, section, type, text, JSON.stringify(cleanImages), user.id, user.name, t, t, task ? task.techexcel_bug_id : null, JSON.stringify(cleanTags));
     const recordId = Number(info.lastInsertRowid);
     bindRecordImages(recordId, cleanImages);
     saveIdempotency(req, user, 'records.create', recordId);
-    writeAudit(user.id, 'record.create', 'record', recordId, { projectCode: ctx.project.code, section, type, taskId: task?.techexcel_bug_id || null });
+    writeAudit(user.id, 'record.create', 'record', recordId, { projectCode: ctx.project.code, section, type, taskId: task?.techexcel_bug_id || null, tags: cleanTags });
     res.status(201).json(recordView(db.prepare('SELECT * FROM records WHERE id = ?').get(recordId)));
   } catch (e) { fail(res, 400, e.message); }
 });
@@ -820,14 +854,15 @@ app.put('/api/records/:id', async (req, res) => {
   if (!directWrite && !appendWrite) return fail(res, 403, '当前已无该板块写入权限');
   const featureKey = directWrite ? `record.${old.type}.write` : 'timeline.product_feature.append';
   if (!featureOrFail(user, ctx.project, featureKey, res)) return;
-  const { content = '', images = [], taskId } = req.body || {};
+  const { content = '', images = [], taskId, tags } = req.body || {};
   try {
     const task = taskId === undefined ? { keep: true } : resolveTask(old.project_code, taskId);
+    const cleanTags = tags === undefined ? JSON.parse(old.tags || '[]') : normalizeTags(tags);
     const cleanImages = prepareRecordImages(user, images, old);
     const text = validateRecordContent(content, cleanImages);
     const nextTaskId = task === null ? null : (task.keep ? old.task_id : task.techexcel_bug_id);
-    db.prepare('UPDATE records SET content = ?, images = ?, updated_at = ?, task_id = ? WHERE id = ?')
-      .run(text, JSON.stringify(cleanImages), now(), nextTaskId, id);
+    db.prepare('UPDATE records SET content = ?, images = ?, updated_at = ?, task_id = ?, tags = ? WHERE id = ?')
+      .run(text, JSON.stringify(cleanImages), now(), nextTaskId, JSON.stringify(cleanTags), id);
     bindRecordImages(id, cleanImages);
     const oldImages = JSON.parse(old.images || '[]');
     deleteImages(oldImages.filter(url => !cleanImages.includes(url)));
@@ -852,6 +887,78 @@ app.delete('/api/records/:id', async (req, res) => {
   db.prepare('DELETE FROM records WHERE id = ?').run(id);
   deleteImages(JSON.parse(old.images || '[]'));
   writeAudit(user.id, 'record.delete', 'record', id, { projectCode: old.project_code, section: old.section });
+  res.json({ ok: true });
+});
+
+// 表格链接登记（KB-21）：滚动跟进信息留在表格，平台只登记链接与负责人
+const canEditSpreadLinks = (user, perm) => user.isAdmin || perm.writable.length > 0 || perm.canAppend;
+
+app.get('/api/projects/:code/spread-links', async (req, res) => {
+  const user = await withUser(req, res); if (!user) return;
+  const ctx = withProject(user, req.params.code, res); if (!ctx) return;
+  const links = db.prepare('SELECT * FROM spread_links WHERE project_code = ? ORDER BY created_at DESC').all(ctx.project.code)
+    .map(link => ({
+      ...link,
+      owner_name: link.owner_id
+        ? db.prepare('SELECT display_name FROM local_users WHERE id = ?').get(link.owner_id)?.display_name || ''
+        : ''
+    }));
+  res.json({ links, editable: canEditSpreadLinks(user, ctx.perm) });
+});
+
+function validateSpreadLink(body) {
+  const name = String(body?.name || '').trim();
+  const url = String(body?.url || '').trim();
+  if (!name || name.length > 100) throw new Error('表格名称不能为空，且不超过 100 字');
+  if (!/^https?:\/\//i.test(url) || url.length > 500) throw new Error('请填写有效的 http/https 链接');
+  const ownerId = String(body?.ownerId || '').trim() || null;
+  if (ownerId && !db.prepare("SELECT id FROM local_users WHERE id = ? AND status = 'active'").get(ownerId)) {
+    throw new Error('负责人不是平台用户');
+  }
+  const note = String(body?.note || '').trim();
+  if (note.length > 200) throw new Error('备注不超过 200 字');
+  return { name, url, ownerId, note };
+}
+
+app.post('/api/projects/:code/spread-links', async (req, res) => {
+  const user = await withUser(req, res); if (!user) return;
+  const ctx = withProject(user, req.params.code, res); if (!ctx) return;
+  if (!canEditSpreadLinks(user, ctx.perm)) return fail(res, 403, '无权登记表格链接');
+  try {
+    const valid = validateSpreadLink(req.body);
+    const t = now();
+    const info = db.prepare(`INSERT INTO spread_links(project_code, name, url, owner_id, note, created_by, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(ctx.project.code, valid.name, valid.url, valid.ownerId, valid.note, user.id, t, t);
+    const id = Number(info.lastInsertRowid);
+    writeAudit(user.id, 'spread_link.create', 'spread_link', id, { projectCode: ctx.project.code, name: valid.name, url: valid.url });
+    res.status(201).json(db.prepare('SELECT * FROM spread_links WHERE id = ?').get(id));
+  } catch (e) { fail(res, 400, e.message); }
+});
+
+app.put('/api/spread-links/:id', async (req, res) => {
+  const user = await withUser(req, res); if (!user) return;
+  const old = db.prepare('SELECT * FROM spread_links WHERE id = ?').get(Number(req.params.id));
+  if (!old) return fail(res, 404, '表格链接不存在');
+  const ctx = withProject(user, old.project_code, res); if (!ctx) return;
+  if (!canEditSpreadLinks(user, ctx.perm)) return fail(res, 403, '无权编辑表格链接');
+  try {
+    const valid = validateSpreadLink(req.body);
+    db.prepare('UPDATE spread_links SET name = ?, url = ?, owner_id = ?, note = ?, updated_at = ? WHERE id = ?')
+      .run(valid.name, valid.url, valid.ownerId, valid.note, now(), old.id);
+    writeAudit(user.id, 'spread_link.update', 'spread_link', old.id, { projectCode: old.project_code });
+    res.json(db.prepare('SELECT * FROM spread_links WHERE id = ?').get(old.id));
+  } catch (e) { fail(res, 400, e.message); }
+});
+
+app.delete('/api/spread-links/:id', async (req, res) => {
+  const user = await withUser(req, res); if (!user) return;
+  const old = db.prepare('SELECT * FROM spread_links WHERE id = ?').get(Number(req.params.id));
+  if (!old) return fail(res, 404, '表格链接不存在');
+  const ctx = withProject(user, old.project_code, res); if (!ctx) return;
+  if (!canEditSpreadLinks(user, ctx.perm)) return fail(res, 403, '无权删除表格链接');
+  db.prepare('DELETE FROM spread_links WHERE id = ?').run(old.id);
+  writeAudit(user.id, 'spread_link.delete', 'spread_link', old.id, { projectCode: old.project_code });
   res.json({ ok: true });
 });
 

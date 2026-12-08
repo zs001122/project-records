@@ -20,6 +20,7 @@ const emit = defineEmits(['edit', 'delete', 'open-task']);
       <div class="record-item-head">
         <UiBadge tone="gray">{{ sectionLabel(record.section) }}</UiBadge>
         <UiBadge :tone="recordTypeTone(record.type)">{{ recordTypeLabel(record.type) }}</UiBadge>
+        <UiBadge v-for="tag in record.tags" :key="tag" tone="gray">#{{ tag }}</UiBadge>
         <a v-if="record.task_id" class="task-link" href="#" @click.prevent="emit('open-task', record.task_id)">
           <AppIcon name="task" :size="12" />
           #{{ record.task_id }} {{ record.task_title }}

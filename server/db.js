@@ -209,6 +209,20 @@ db.exec(`
     updated_at TEXT NOT NULL,
     PRIMARY KEY (source, raw_name)
   );
+
+  -- 留在表格里的滚动跟进信息：平台只登记链接与负责人，不迁入内容（KB-21）
+  CREATE TABLE IF NOT EXISTS spread_links (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_code TEXT NOT NULL,
+    name TEXT NOT NULL,
+    url TEXT NOT NULL,
+    owner_id TEXT,
+    note TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_spread_links_project ON spread_links(project_code, created_at);
 `);
 
 function ensureColumn(table, column, definition) {
@@ -232,6 +246,11 @@ ensureColumn('projects', 'business_unit', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('projects', 'archived', 'INTEGER NOT NULL DEFAULT 0');
 // 记录可关联一个 techexcel 任务（KB-14）
 ensureColumn('records', 'task_id', 'INTEGER');
+// 记录类型扩展（KB-20）：来源、标签；standard_refs 为阶段 1 标准库引用预留
+ensureColumn('records', 'source', "TEXT NOT NULL DEFAULT 'web'");
+ensureColumn('records', 'source_ref', 'TEXT');
+ensureColumn('records', 'tags', "TEXT NOT NULL DEFAULT '[]'");
+ensureColumn('records', 'standard_refs', "TEXT NOT NULL DEFAULT '[]'");
 
 export const SECTIONS = [
   { key: 'software', label: '软件' },

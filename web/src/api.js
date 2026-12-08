@@ -45,6 +45,10 @@ export const api = {
     return request(`/api/projects/${encodeURIComponent(code)}/records`, { query: params });
   },
   tasks: (code, query = {}) => request(`/api/projects/${encodeURIComponent(code)}/tasks`, { query }),
+  spreadLinks: (code) => request(`/api/projects/${encodeURIComponent(code)}/spread-links`),
+  createSpreadLink: (code, body) => request(`/api/projects/${encodeURIComponent(code)}/spread-links`, json('POST', body)),
+  updateSpreadLink: (id, body) => request(`/api/spread-links/${id}`, json('PUT', body)),
+  deleteSpreadLink: (id) => request(`/api/spread-links/${id}`, { method: 'DELETE' }),
   addRecord: (body) => request('/api/records', json('POST', body, { 'Idempotency-Key': idKey() })),
   editRecord: (id, body) => request(`/api/records/${id}`, json('PUT', body)),
   deleteRecord: (id) => request(`/api/records/${id}`, { method: 'DELETE' }),

@@ -2,10 +2,17 @@
 import { ref, watch, onMounted, onBeforeUnmount } from 'vue';
 import { api } from '../api.js';
 
-const props = defineProps({ projectCode: String, section: String, initial: Object });
+const props = defineProps({
+  projectCode: String,
+  section: String,
+  initial: Object,
+  types: { type: Array, default: () => [] }
+});
 const emit = defineEmits(['saved', 'cancel']);
 
 const text = ref(props.initial?.content || '');
+const type = ref(props.initial?.type || 'product_feature');
+const tagsText = ref((props.initial?.tags || []).join('、'));
 const images = ref([...(props.initial?.images || [])]);
 const pending = ref({});
 const mode = ref('edit');
@@ -39,6 +46,8 @@ watch(taskKeyword, () => {
 
 watch(() => props.initial, (v) => {
   text.value = v?.content || '';
+  type.value = v?.type || 'product_feature';
+  tagsText.value = (v?.tags || []).join('、');
   images.value = [...(v?.images || [])];
   pending.value = {};
   saved.value = false;
@@ -128,6 +137,8 @@ async function save() {
       section: props.section,
       content: text.value,
       images: images.value,
+      type: type.value,
+      tags: tagsText.value.split(/[、,，;；]/).map(tag => tag.trim()).filter(Boolean),
       taskId: taskId.value || null
     };
     if (props.initial?.id) await api.editRecord(props.initial.id, body);
@@ -142,6 +153,18 @@ async function save() {
 
 <template>
   <div class="record-editor">
+    <div class="record-meta-fields">
+      <label v-if="types.length && !initial?.id" class="field-label">
+        记录类型
+        <select v-model="type">
+          <option v-for="item in types" :key="item.key" :value="item.key">{{ item.label }}</option>
+        </select>
+      </label>
+      <label class="field-label tags-field">
+        标签（可选，用「、」分隔，最多 10 个）
+        <input v-model="tagsText" placeholder="例如：数据中心、接口联调" autocomplete="off" />
+      </label>
+    </div>
     <div class="editor-toolbar">
       <div class="editor-tabs">
         <button :class="['tab', { active: mode === 'edit' }]" @click="mode = 'edit'">编辑内容</button>
@@ -210,6 +233,9 @@ async function save() {
 
 <style scoped>
 .clipboard-btn { margin-top: 8px; }
+.record-meta-fields { display: grid; grid-template-columns: minmax(160px, 220px) minmax(0, 1fr); gap: 12px; margin-bottom: 12px; }
+.record-meta-fields select, .record-meta-fields input { width: 100%; min-height: 36px; margin-top: 4px; padding: 6px 10px; border: 1px solid #dce3ed; border-radius: 9px; background: #fff; color: var(--ink); font-size: 12px; }
+@media (max-width: 640px) { .record-meta-fields { grid-template-columns: 1fr; } }
 .task-picker { display: grid; gap: 6px; margin-top: 12px; }
 .task-picker input, .task-picker select { width: 100%; min-height: 38px; padding: 7px 10px; border: 1px solid #dce3ed; border-radius: 9px; background: #fff; color: var(--ink); }
 .task-picker small { color: var(--muted); font-size: 11px; }

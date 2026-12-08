@@ -5,6 +5,7 @@ import { route, navigate } from './router.js';
 import ProjectList from './views/ProjectList.vue';
 import ProjectDetail from './views/ProjectDetail.vue';
 import ProjectDashboard from './views/ProjectDashboard.vue';
+import GuideView from './views/GuideView.vue';
 import AdminPanel from './components/AdminPanel.vue';
 import McpConnectDialog from './components/McpConnectDialog.vue';
 import AppIcon from './components/ui/AppIcon.vue';
@@ -22,6 +23,7 @@ const canAdmin = computed(() => !!(ctx.value?.features?.['admin.project.manage']
 const navItems = computed(() => [
   { name: 'dashboard', label: '项目看板', icon: 'dashboard' },
   { name: 'projects', label: '项目工作台', icon: 'folder' },
+  { name: 'guide', label: '采集指引', icon: 'book' },
   ...(canAdmin.value ? [{ name: 'admin', label: '角色与功能', icon: 'settings' }] : [])
 ]);
 const currentProject = computed(() => {
@@ -30,6 +32,7 @@ const currentProject = computed(() => {
 });
 const pageTitle = computed(() => {
   if (route.name === 'dashboard') return '项目看板';
+  if (route.name === 'guide') return '采集指引';
   if (route.name === 'admin') return '角色与功能';
   if (route.name === 'project') return currentProject.value?.name || route.params.code;
   return '项目工作台';
@@ -141,6 +144,7 @@ onMounted(load);
         </div>
         <template v-else-if="ctx">
           <ProjectDashboard v-if="route.name === 'dashboard'" :ctx="ctx" @open="openProject" />
+          <GuideView v-else-if="route.name === 'guide'" />
           <ProjectList v-else-if="route.name === 'projects'" :ctx="ctx" @open="openProject" @changed="load" />
           <ProjectDetail
             v-else-if="route.name === 'project'"

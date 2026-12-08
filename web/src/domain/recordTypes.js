@@ -1,16 +1,27 @@
-// 记录类型注册表：KB-20 扩展类型时在这里加条目，筛选器、徽章、表单共用。
+// 记录类型注册表：KB-20 已开放六类；知识经验归阶段 3，保持关闭。
 export const RECORD_TYPES = [
   { key: 'product_feature', label: '产品特征', tone: 'blue', enabled: true },
-  { key: 'decision', label: '设计决策', tone: 'purple', enabled: false },
-  { key: 'issue', label: '问题与处理', tone: 'amber', enabled: false },
-  { key: 'test_result', label: '测试结果', tone: 'green', enabled: false },
-  { key: 'review_note', label: '评审结论', tone: 'blue', enabled: false },
-  { key: 'change_note', label: '设计变更', tone: 'amber', enabled: false },
+  { key: 'decision', label: '设计决策', tone: 'purple', enabled: true },
+  { key: 'issue', label: '问题与处理', tone: 'amber', enabled: true },
+  { key: 'test_result', label: '测试结果', tone: 'green', enabled: true },
+  { key: 'review_note', label: '评审结论', tone: 'blue', enabled: true },
+  { key: 'change_note', label: '设计变更', tone: 'amber', enabled: true },
   { key: 'knowledge_experience', label: '知识经验', tone: 'gray', enabled: false }
 ];
 
 export const recordTypeLabel = key => RECORD_TYPES.find(item => item.key === key)?.label || key;
 export const recordTypeTone = key => RECORD_TYPES.find(item => item.key === key)?.tone || 'gray';
+
+// 可写类型：受项目功能开关 record.<type>.write 控制；可读类型：读开关任一开放即可
+export const writableRecordTypes = project => RECORD_TYPES.filter(type =>
+  type.enabled && project?.features?.[`record.${type.key}.write`]);
+export const readableRecordTypes = project => RECORD_TYPES.filter(type =>
+  project?.features?.[`timeline.${type.key}.read.all`] || project?.features?.[`record.${type.key}.read.mine`]);
+export const anyTypeWritable = project => writableRecordTypes(project).length > 0;
+export const anyTimelineReadable = project => RECORD_TYPES.some(type =>
+  project?.features?.[`timeline.${type.key}.read.all`]);
+export const anyTypeReadableMine = project => RECORD_TYPES.some(type =>
+  project?.features?.[`record.${type.key}.read.mine`]);
 
 // 任务状态 → 徽章色（techexcel 原值保留，只映射展示色）
 export function taskStatusTone(status) {
