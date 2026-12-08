@@ -4,7 +4,7 @@
 - 需求文档：`GVS知识库需求说明.md`（原始需求登记 N-01～N-07、规划转化对照、需求条目 R-01～R-09、验收场景、待确认项均在该文档维护）
 - 关联文档：`需求深化.md`（第二版，2026-12-03）、`开发计划.md`、`开发进度记录.md`、`CHANGELOG.md`
 - 数据核对：2026-12-08 对 `/data/casdoor_app/ds1201_project_task_export` 的 techexcel 导出数据做了字段、项目编码、负责人匹配分析，结果见附录 A
-- 文档状态：开发计划稿（第 7 版：需求拆到 `GVS知识库需求说明.md` 单独维护，含原始需求登记与规划转化；本文只保留需求与任务的对应；不做工时估算，任务按优先级排序）；**本次未修改代码**
+- 文档状态：开发计划稿（第 8 版：techexcel 拆为独立的拉取与处理层，源数据结构固定、清洗与重构规则可随项目规划调整；需求见 `GVS知识库需求说明.md`；不做工时估算，任务按优先级排序）；**本次未修改代码**
 - 任务编号前缀 `KB-`，与 `开发计划.md` 中的 `BE-/FE-/QA-` 编号并行，不重复
 
 ## 0. 定位与结论
@@ -29,7 +29,7 @@
 | R-01 | 分阶段实施，本阶段只做信息收集 | 本阶段范围 | — | 阶段 0 收口 |
 | R-02 | 信息能按条件查阅、按维度统计分析 | 平台 | 5 | KB-50、KB-51 |
 | R-03 | 入口统一为企业微信 | 应用端 | — | KB-01（平台只做登录验收） |
-| R-04 | 导入 techexcel 的项目和任务关系 | 平台 | 1 | KB-10～15 |
+| R-04 | 导入 techexcel 的项目和任务关系 | 平台 | 1 | KB-10～16 |
 | R-05 | 群里记录研发过程信息，进入平台 | 应用端采集，平台接收 | 6 | KB-02～04（应用端）；KB-05、KB-06（平台） |
 | R-06 | 研发过程信息全部进平台；滚动跟进信息留在表格 | 平台 | 2 | KB-20～22 |
 | R-07 | 定期整理维度，开放接口给研发 | 平台 | 4 | KB-30～33 |
@@ -40,7 +40,7 @@
 
 ### 2.1 本阶段做（按优先级）
 
-1. techexcel 项目与任务关系导入（数据源为 DS1201 库 `dbo.view_new_EngineerLook_TD` 的导出文件），项目主数据以 techexcel 为准，记录可关联任务。
+1. techexcel 项目与任务关系导入（数据源为 DS1201 库 `dbo.view_new_EngineerLook_TD` 的导出文件），项目主数据以 techexcel 为准，记录可关联任务；导入做成独立的拉取与处理层，源数据结构固定，清洗与重构规则可随项目规划调整（见 4.1）。
 2. 研发过程信息分类，扩展记录类型，并明确哪些信息留在表格。
 3. 评审标准库基础版：标准文档、条款编号、版本，记录可引用条款。
 4. 数据维度定义、定期整理、面向研发的只读开放接口。
@@ -72,7 +72,8 @@
 | `ingest_messages`(新) | 新增 | `id`、`source`(`wecom_group`)、`project_code`、`msgid`(唯一)、`sender_name`、`content`、`media`(JSON)、`received_at`、`status`(`pending`/`accepted`/`ignored`)、`record_id`、`handled_by`、`handled_at` | 应用端推送的消息暂存；成员确认后生成正式记录；群与项目的绑定关系留在应用端 |
 | `tasks`(新) | 新增 | `project_code`、`techexcel_bug_id`、`title`、`category`、`status`、`priority`、`milestone`、`milestone_stage`、`business_unit`、`assignee_ids`(JSON，本地 `user_id`)、`assignee_names`(快照)、`plan_start`、`plan_end`、`actual_end`、`est_hours`、`spent_hours`、`source_updated_at`、`synced_at` | techexcel 任务只读镜像；主键 `(project_code, techexcel_bug_id)`，与附录 A.2 一致 |
 | `projects` | 调整 | `techexcel_project_key`(可空)、`techexcel_name`(可空)、`business_unit`(可空)、`archived`(默认 0) | 项目编码即 techexcel `项目代码ID`；`techexcel_name` 保留原始全名（含负责人、立项状态） |
-| `sync_runs`(新) | 新增 | `id`、`source`(`techexcel`/`wecom_users`)、`input_file`、`file_sha256`、`started_at`、`finished_at`、`inserted`、`updated`、`skipped`、`unmatched_assignees`(JSON)、`errors`(JSON) | 每次导入留痕；同一文件（哈希相同）不重复导入；未匹配负责人清单可查 |
+| `sync_runs`(新) | 新增 | `id`、`source`(`techexcel`/`wecom_users`)、`input_file`、`file_sha256`、`rules_version`、`started_at`、`finished_at`、`inserted`、`updated`、`skipped`、`unmatched_assignees`(JSON)、`errors`(JSON) | 每次导入留痕；同一文件（哈希相同）不重复导入；未匹配负责人清单可查；`rules_version` 记录当时使用的处理规则版本 |
+| `techexcel_rules`(新) | 新增 | `key`、`value`(JSON)、`updated_by`、`updated_at` | 清洗与重构规则的可调整项（编码规则、部门桶名单、导入时间窗口、类型与状态映射）；代码默认值为基线，库内配置覆盖默认值 |
 | `name_aliases`(新) | 新增 | `source`(`techexcel`)、`raw_name`(如 `伍建猷（离职）`)、`user_id`(可空) | 姓名到本地用户的手工映射；`user_id` 为空表示确认不映射 |
 | `spread_links`(新) | 新增 | `id`、`project_code`、`name`、`url`、`owner_id`、`note`、`created_at` | 登记留在表格里的滚动跟进信息 |
 | `standards`(新) | 新增 | `id`、`code`(如 `HW-SCH`)、`name`、`current_version`、`status`、`updated_at` | 标准文档 |
@@ -88,14 +89,35 @@
 
 数据源已确认：TechExcel 的 DS1201 库视图 `dbo.view_new_EngineerLook_TD`，由 IT 侧用 `export_project_tasks.py` 导出 CSV；平台只读导出文件，字段映射和核对结果见附录 A。
 
+**分层设计**（2026-12-08 决定）：techexcel 在平台内做成独立的一层。源数据结构默认固定，清洗与重构跟随当前项目规划调整。
+
+```text
+server/techexcel/
+  schema.js     源数据契约：25 个字段的列名、类型、必填；源数据固定，只有源结构变了才改这里
+  pull.js       拉取层：只把源数据读进来（当前读导出 CSV；将来可加 API 或数据库读取器），不做业务判断
+  clean.js      处理层·清洗：编码去空格并大写、任务分类去序号前缀、日期与数值解析、空值和非法值
+  reshape.js    处理层·重构：字段映射到平台模型、部门桶识别、负责人姓名映射、导入时间窗口
+  rules.js      处理规则：编码规则、部门桶名单、类型与状态映射、导入窗口、姓名映射来源；代码默认值 + 库内可调整项
+  load.js       落地层：幂等 upsert 到 tasks / projects，写 sync_runs
+  index.js      对外入口：runImport({ file, rules })，编排 拉取 → 清洗 → 重构 → 落地
+```
+
+分层原则：
+
+- 拉取层只认源数据结构，不含业务规则；源数据固定时，改动只发生在 `schema.js`。
+- 处理层只产出平台模型的数据，不碰数据库；规则集中在 `rules.js`，项目规划调整（编码规则、导入窗口、部门桶处理方式、类型映射）时只改规则，不改拉取层和落地层。
+- 落地层只做幂等写入和留痕，不做数据判断。
+- 每次导入把规则版本写入 `sync_runs.rules_version`，规则变了能看出前后两次导入结果的差异来自哪里。
+
 | 编号 | 任务 | 涉及文件 | 依赖 | 验收点 |
 | --- | --- | --- | --- | --- |
-| KB-10 | CSV 导入适配器 | 新建 `server/techexcel.js`（解析 UTF-8 BOM CSV、按附录 A.2 映射字段、校验） | 无 | 读取 `项目任务关系_按项目任务去重.csv`；列缺失或编码错误时整批拒绝并说明原因 |
-| KB-11 | 任务表、项目主数据写入与导入任务 | `server/db.js`、`server/jobs.js`、`server/index.js` | KB-10 | 按 `(项目代码ID, BugID)` 幂等 upsert；新项目自动创建（`code=项目代码ID`），已存在项目只补 `techexcel_*` 字段、不覆盖负责人；每次写 `sync_runs` |
-| KB-12 | 项目编码规范化与部门桶处理 | `server/techexcel.js` | KB-10 | 编码统一大写；`1K2235(a)` 这类带后缀编码保留原样；22 个非编码桶按附录 A.3 规则处理并写入 `sync_runs.skipped` |
-| KB-13 | 负责人姓名映射 | `server/techexcel.js`、`server/index.js`、`AdminPanel.vue` | KB-11 | 按附录 A.4 规则映射到 `local_users.id`；未匹配的进 `name_aliases` 待管理员处理；`assignee_names` 始终保留快照 |
-| KB-14 | 记录关联任务 | `server/index.js`、`web/src/components/RecordEditor.vue` | KB-11 | `task_id` 可选；校验任务属于该项目；按标题搜索任务 |
-| KB-15 | 项目详情展示任务与导入入口 | `web/src/views/ProjectDetail.vue`、`AdminPanel.vue` | KB-11/13 | 项目内可按状态/负责人筛选任务；管理员可上传 CSV 触发导入并查看 `sync_runs` 结果 |
+| KB-10 | 源数据契约与拉取层 | 新建 `server/techexcel/schema.js`、`pull.js` | 无 | 读取 `项目任务关系_按项目任务去重.csv`（UTF-8 BOM）；列缺失或编码错误时整批拒绝并说明原因；输出为源字段原始行，不做业务判断 |
+| KB-11 | 处理层：清洗 | `server/techexcel/clean.js`、`rules.js` | KB-10 | 编码去空格并统一大写，`1K2235(a)` 这类带后缀编码保留原样；任务分类去掉「1、」序号前缀；日期、数值解析正确；空值和非法值按规则处理并计数 |
+| KB-12 | 处理层：重构 | `server/techexcel/reshape.js`、`rules.js`、`server/index.js`、`AdminPanel.vue` | KB-11 | 按附录 A.2 映射到平台字段；部门桶按附录 A.3 识别并进入 `sync_runs.skipped`；负责人按附录 A.4 映射到 `local_users.id`，未匹配的进 `name_aliases`；按导入时间窗口裁剪 |
+| KB-13 | 落地层：任务与项目写入 | `server/techexcel/load.js`、`server/db.js`、`server/jobs.js`、`server/index.js` | KB-12 | 按 `(项目代码ID, BugID)` 幂等 upsert；新项目自动创建（`code=项目代码ID`），已存在项目只补 `techexcel_*` 字段、不覆盖负责人；`assignee_names` 始终保留快照；每次写 `sync_runs` |
+| KB-14 | 记录关联任务 | `server/index.js`、`web/src/components/RecordEditor.vue` | KB-13 | `task_id` 可选；校验任务属于该项目；按标题搜索任务 |
+| KB-15 | 项目详情展示任务与导入入口 | `web/src/views/ProjectDetail.vue`、`AdminPanel.vue` | KB-13 | 项目内可按状态/负责人筛选任务；管理员可上传 CSV 触发导入并查看 `sync_runs` 结果 |
+| KB-16 | 处理规则维护 | `server/techexcel/rules.js`、`server/index.js`、`AdminPanel.vue` | KB-12 | 管理员可查看当前规则（编码规则、部门桶名单、导入窗口、类型与状态映射）；调整后规则版本递增，历史 `sync_runs` 仍记录当时版本；规则调整写 `audit_logs` |
 
 ### 4.2 信息分类与采集范围（C，优先级 2）
 
@@ -148,7 +170,7 @@
 | 编号 | 任务 | 产出 | 依赖 | 验收点 |
 | --- | --- | --- | --- | --- |
 | KB-60 | 消息接收接口与待归类测试 | `tests/ingest.mjs`（模拟应用端推送） | KB-05/06 | 令牌校验、重复 `msgid`、发送人未匹配、图片校验 |
-| KB-61 | techexcel 导入测试 | `tests/techexcel.mjs`，夹具取自真实导出文件的抽样 | KB-10～15 | 幂等（重复导入不新增）、带后缀编码、部门桶跳过、离职/未匹配负责人进 `name_aliases`、同一文件哈希不重复导入 |
+| KB-61 | techexcel 导入测试 | `tests/techexcel.mjs`，夹具取自真实导出文件的抽样 | KB-10～16 | 幂等（重复导入不新增）、带后缀编码、部门桶跳过、离职/未匹配负责人进 `name_aliases`、同一文件哈希不重复导入 |
 | KB-62 | 标准库与开放接口测试 | `tests/standards.mjs`、`tests/open-api.mjs` | KB-32、KB-40～42 | 条款版本、越权令牌、限流、脱敏 |
 | KB-63 | 试点验收 | 验收记录 | 全部 | 在真实企微环境逐项核对 `GVS知识库需求说明.md` 第 6 节 |
 
@@ -157,7 +179,7 @@
 按第 6 节的优先级，各条线的先后关系如下：
 
 ```text
-优先级 1 techexcel 导入：KB-10 ── KB-11 ── KB-12 ── KB-13 ── KB-14 ── KB-15
+优先级 1 techexcel 导入：KB-10 拉取 ── KB-11 清洗 ── KB-12 重构 ── KB-13 落地 ── KB-14 关联 ── KB-15 展示；KB-16 规则维护随 KB-12
 优先级 2 信息分类：阶段 0 收口 ── KB-20 ── KB-22；KB-21 表格登记可随时做
 优先级 3 标准库：KB-40 ── KB-41 ── KB-42（另需 KB-20）── KB-43
 优先级 4 维度与开放接口：KB-20 ── KB-30 ── KB-31 ── KB-32（另需 KB-40）── KB-33
@@ -176,7 +198,7 @@
 
 | 优先级 | 模块 | 任务 | 排在这里的原因 | 前置任务 |
 | --- | --- | --- | --- | --- |
-| 1 | techexcel 项目与任务导入 | KB-10～15 | 导出文件已经拿到，不依赖平台其他新功能；项目和任务是记录关联、检索筛选、维度统计的基础 | 无 |
+| 1 | techexcel 项目与任务导入 | KB-10～16 | 导出文件已经拿到，不依赖平台其他新功能；项目和任务是记录关联、检索筛选、维度统计的基础 | 无 |
 | 2 | 信息分类与采集范围 | KB-20～22 | 记录类型是维度定义、标准引用、检索和消息待归类的输入；KB-21 表格登记没有依赖，可以先做 | KB-20 需阶段 0 收口 |
 | 3 | 评审标准库基础版 | KB-40～43 | 不依赖其他新模块；开放接口要返回标准数据，所以排在优先级 4 之前 | 无 |
 | 4 | 维度整理与开放接口 | KB-30～33 | 维度要按扩展后的记录类型定义，接口要包含标准库数据 | KB-20、KB-40 |
@@ -204,6 +226,7 @@
 | 应用端群采集进度晚于平台功能 | 平台不等待：接收接口先用模拟消息验证，应用端就绪后联调；群内记录在联调前继续用 H5 填写 |
 | 应用端与平台对消息格式、身份字段理解不一致 | `GVS知识库需求说明.md` 待确认 1 定下交接字段（`project_code`、`sender_name`、`msgid`、内容、图片）后再联调 |
 | techexcel 无可用 API，只能导出文件 | 数据源已确认走导出文件；导出频率由 IT 侧确认，平台按文件哈希防止重复导入 |
+| 项目规划调整导致清洗与重构规则变化 | 规则集中在 `server/techexcel/rules.js`，调整只改规则不改拉取层和落地层；每次导入记录 `rules_version`，可用同一文件、同一规则重放核对 |
 | 导出文件 5.9 万行、765 个项目一次全量进入平台 | 第一次导入按时间窗口裁剪（附录 A.5 建议 2025 年起）；历史任务保留在导出文件中，需要时再补 |
 | 负责人是中文姓名，78 人无法自动匹配（63 人标注离职） | `assignee_names` 保留快照；未匹配的进 `name_aliases` 由管理员处理；离职人员不创建用户 |
 | 部门桶（硬件共享平台、工业设计部等）混在项目代码里 | 按附录 A.3 规则识别；默认不导入为项目，待确认后决定是否作为「部门任务」维度 |
