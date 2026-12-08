@@ -13,6 +13,9 @@ import { runImport } from './techexcel/index.js';
 import { rulesView, saveRules } from './techexcel/rules.js';
 import { registerStandardRoutes, normalizeStandardRefs, standardRefDetails } from './standards.js';
 import { registerConclusionRoutes } from './conclusions.js';
+import { startDimensionSnapshotJob } from './jobs.js';
+import { latestSnapshotDate } from './dimensions.js';
+import { registerOpenApiRoutes } from './open-api.js';
 import { handleMcpRequest } from '../mcp/remote.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -309,13 +312,15 @@ app.get('/api/dashboard', async (req, res) => {
   // 任务聚合（techexcel 只读镜像）与记录类型分布，范围与可见项目一致
   const accessibleCodes = new Set(projectStats.map(item => item.code));
   const taskStatusMap = new Map();
+  const taskCategoryMap = new Map();
   const taskCountByProject = new Map();
   let taskTotal = 0;
   let openTaskTotal = 0;
-  for (const row of db.prepare(`SELECT project_code, status, COUNT(*) AS count,
-      SUM(CASE WHEN actual_end IS NULL THEN 1 ELSE 0 END) AS open FROM tasks GROUP BY project_code, status`).all()) {
+  for (const row of db.prepare(`SELECT project_code, status, category, COUNT(*) AS count,
+      SUM(CASE WHEN actual_end IS NULL THEN 1 ELSE 0 END) AS open FROM tasks GROUP BY project_code, status, category`).all()) {
     if (!accessibleCodes.has(row.project_code)) continue;
     taskStatusMap.set(row.status, (taskStatusMap.get(row.status) || 0) + row.count);
+    taskCategoryMap.set(row.category || '未分类', (taskCategoryMap.get(row.category || '未分类') || 0) + row.count);
     taskCountByProject.set(row.project_code, (taskCountByProject.get(row.project_code) || 0) + row.count);
     taskTotal += row.count;
     openTaskTotal += row.open;
@@ -329,6 +334,15 @@ app.get('/api/dashboard', async (req, res) => {
   const recordTypeDistribution = [...recordTypeMap.entries()]
     .map(([type, count]) => ({ type, count }))
     .sort((a, b) => b.count - a.count);
+  const taskCategoryDistribution = [...taskCategoryMap.entries()]
+    .map(([category, count]) => ({ category, count }))
+    .sort((a, b) => b.count - a.count).slice(0, 10);
+  const tagMap = new Map();
+  for (const record of visibleRecords) {
+    for (const tag of record.tags || []) tagMap.set(tag, (tagMap.get(tag) || 0) + 1);
+  }
+  const tagDistribution = [...tagMap.entries()].map(([tag, count]) => ({ tag, count }))
+    .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag, 'zh-Hans-CN')).slice(0, 12);
   const recentRecords = [...visibleRecords]
     .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
     .slice(0, 6)
@@ -363,6 +377,9 @@ app.get('/api/dashboard', async (req, res) => {
     sectionDistribution,
     recordTypeDistribution,
     taskStatusDistribution,
+    taskCategoryDistribution,
+    tagDistribution,
+    latestSnapshotDate: latestSnapshotDate(),
     trend,
     projects: projectStats,
     recentRecords
@@ -1053,6 +1070,7 @@ app.post('/api/reports/generate', async (req, res) => {
 // 生产模式：由后端托管前端构建产物
 registerStandardRoutes(app, { withUser, withAdmin, fail, writeAudit });
 registerConclusionRoutes(app, { withUser, withProject, fail, writeAudit, featureEnabled });
+registerOpenApiRoutes(app, { withUser, withAdmin, fail, writeAudit });
 
 const DIST = path.join(ROOT, 'web', 'dist');
 if (fs.existsSync(DIST)) {
@@ -1064,6 +1082,8 @@ app.use((err, req, res, next) => {
   console.error('[server]', err);
   fail(res, 500, err.message || '服务器错误');
 });
+
+startDimensionSnapshotJob();
 
 ensureLocalUserMigration()
   .then(() => syncLocalUsersFromCasdoor().catch(e => console.warn('[users] 启动时同步 Casdoor 用户失败:', e.message)))

@@ -113,5 +113,12 @@ export const api = {
   techExcelRules: () => request('/api/admin/techexcel/rules'),
   updateTechExcelRules: (rules) => request('/api/admin/techexcel/rules', json('PUT', { rules })),
   techExcelAliases: () => request('/api/admin/techexcel/aliases'),
-  updateTechExcelAlias: (rawName, userId) => request(`/api/admin/techexcel/aliases/${encodeURIComponent(rawName)}`, json('PUT', { userId }))
+  updateTechExcelAlias: (rawName, userId) => request(`/api/admin/techexcel/aliases/${encodeURIComponent(rawName)}`, json('PUT', { userId })),
+
+  // 维度快照与开放接口令牌
+  dimensions: () => request('/api/dimensions'),
+  openApiTokens: () => request('/api/admin/open-api/tokens'),
+  createOpenApiToken: (body) => request('/api/admin/open-api/tokens', json('POST', body)),
+  updateOpenApiToken: (id, body) => request(`/api/admin/open-api/tokens/${id}`, json('PUT', body)),
+  runDimensionSnapshot: (date = '') => request('/api/admin/dimensions/snapshots/run', json('POST', { date }))
 };

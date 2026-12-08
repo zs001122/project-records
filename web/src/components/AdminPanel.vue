@@ -4,6 +4,7 @@ import { api } from '../api.js';
 import { navigate } from '../router.js';
 import UserSelect from './UserSelect.vue';
 import TechExcelPanel from './TechExcelPanel.vue';
+import OpenApiPanel from './OpenApiPanel.vue';
 import AppIcon from './ui/AppIcon.vue';
 
 const props = defineProps({
@@ -14,9 +15,12 @@ const emit = defineEmits(['close', 'changed']);
 
 const canRoles = computed(() => !!props.ctx.features?.['admin.project.manage']);
 const canFeatures = computed(() => !!props.ctx.features?.['admin.feature.manage']);
-const tab = computed(() => ['features', 'roles', 'techexcel'].includes(props.section)
-  ? props.section
-  : (canFeatures.value ? 'features' : 'roles'));
+const canOpenApi = computed(() => canRoles.value && !!props.ctx.user.isAdmin);
+const tab = computed(() => {
+  const fallback = canFeatures.value ? 'features' : 'roles';
+  if (props.section === 'open-api') return canOpenApi.value ? 'open-api' : fallback;
+  return ['features', 'roles', 'techexcel'].includes(props.section) ? props.section : fallback;
+});
 function selectTab(key) {
   navigate({ name: 'admin', params: { section: key } });
 }
@@ -192,6 +196,10 @@ function toggleRoleCapability(capability, checked) {
         <button v-if="canRoles" :class="{ active: tab === 'techexcel' }" @click="selectTab('techexcel')">
           <AppIcon name="database" :size="15" />
           <span>techexcel 导入<small>导入、规则与姓名映射</small></span>
+        </button>
+        <button v-if="canOpenApi" :class="{ active: tab === 'open-api' }" @click="selectTab('open-api')">
+          <AppIcon name="link" :size="15" />
+          <span>开放接口<small>只读令牌与维度快照</small></span>
         </button>
       </nav>
 
@@ -426,6 +434,9 @@ function toggleRoleCapability(capability, checked) {
 
     <template v-else-if="tab === 'techexcel' && canRoles">
       <TechExcelPanel />
+    </template>
+    <template v-else-if="tab === 'open-api' && canOpenApi">
+      <OpenApiPanel />
     </template>
       </div>
     </div>

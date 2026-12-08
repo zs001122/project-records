@@ -284,6 +284,35 @@ db.exec(`
   CREATE UNIQUE INDEX IF NOT EXISTS idx_conclusion_docs_source_author
     ON conclusion_docs(source_type, source_id, author_id)
     WHERE source_type <> 'manual' AND source_id <> '';
+
+  -- 每日维度快照（KB-30/31）：dimension 为 JSON 键值，便于按任意维度扩展
+  CREATE TABLE IF NOT EXISTS dimension_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    snapshot_date TEXT NOT NULL,
+    dimension TEXT NOT NULL,
+    metric TEXT NOT NULL,
+    value REAL NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(snapshot_date, dimension, metric)
+  );
+  CREATE INDEX IF NOT EXISTS idx_dimension_snapshots_date ON dimension_snapshots(snapshot_date, dimension);
+
+  -- 开放接口令牌：只存哈希，项目范围为 ["*"] 才表示全部项目；空数组不授予任何项目
+  CREATE TABLE IF NOT EXISTS open_api_tokens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    token_hash TEXT UNIQUE NOT NULL,
+    token_hint TEXT NOT NULL,
+    project_scopes TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'active',
+    rate_limit_per_min INTEGER NOT NULL DEFAULT 60,
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    last_used_at TEXT,
+    expires_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_open_api_tokens_status ON open_api_tokens(status, expires_at);
 `);
 
 function ensureColumn(table, column, definition) {

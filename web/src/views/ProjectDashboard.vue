@@ -24,6 +24,8 @@ const sort = ref({ key: 'lastRecordAt', dir: 'desc' });
 const sectionMax = computed(() => Math.max(1, ...(data.value?.sectionDistribution || []).map(item => item.count)));
 const taskStatusMax = computed(() => Math.max(1, ...(data.value?.taskStatusDistribution || []).map(item => item.count)));
 const recordTypeMax = computed(() => Math.max(1, ...(data.value?.recordTypeDistribution || []).map(item => item.count)));
+const taskCategoryMax = computed(() => Math.max(1, ...(data.value?.taskCategoryDistribution || []).map(item => item.count)));
+const tagMax = computed(() => Math.max(1, ...(data.value?.tagDistribution || []).map(item => item.count)));
 const trendPoints = computed(() => (data.value?.trend || []).map(item => ({ label: item.date, value: item.count })));
 const trendTotal = computed(() => (data.value?.trend || []).reduce((sum, item) => sum + item.count, 0));
 const columns = [
@@ -100,7 +102,7 @@ const percent = (value, max) => `${Math.round(value / max * 100)}%`;
     <template v-else-if="data">
       <div class="stats-grid stats-grid-four">
         <UiStatCard label="项目总数" :value="formatNumber(data.totals.projects)" icon="folder" :note="`${data.totals.activeProjects} 个项目已有提交`" />
-        <UiStatCard label="产品特征记录" :value="formatNumber(data.totals.records)" icon="report" tone="green" :note="`${data.totals.contributors} 位提交人`" />
+        <UiStatCard label="研发过程记录" :value="formatNumber(data.totals.records)" icon="report" tone="green" :note="`${data.totals.contributors} 位提交人`" />
         <UiStatCard label="任务总数" :value="formatNumber(data.totals.tasks)" icon="task" tone="purple" :note="`未完成 ${formatNumber(data.totals.openTasks)} 条`" />
         <UiStatCard label="风险分析报告" :value="formatNumber(data.totals.reports)" icon="book" tone="amber" note="按当前账号可见范围统计" />
         <UiStatCard label="滚动跟进表格" :value="formatNumber(data.totals.spreadLinks)" icon="link" note="平台只登记链接，内容留在共享表格" />
@@ -111,7 +113,7 @@ const percent = (value, max) => `${Math.round(value / max * 100)}%`;
           <div class="panel-head">
             <div>
               <h3>提交趋势</h3>
-              <p class="muted">近 {{ range }} 天共提交 {{ trendTotal }} 条产品特征</p>
+              <p class="muted">近 {{ range }} 天共提交 {{ trendTotal }} 条研发过程记录</p>
             </div>
           </div>
           <UiSparkline :points="trendPoints" :height="190" />
@@ -169,8 +171,43 @@ const percent = (value, max) => `${Math.round(value / max * 100)}%`;
         <section class="panel dashboard-card">
           <div class="panel-head">
             <div>
+              <h3>任务分类分布</h3>
+              <p class="muted">按 techexcel 任务分类统计，最多显示 10 类</p>
+            </div>
+          </div>
+          <UiEmptyState v-if="!data.taskCategoryDistribution?.length" icon="task" title="暂无任务分类" />
+          <div v-else class="bar-chart">
+            <div v-for="item in data.taskCategoryDistribution" :key="item.category" class="bar-row">
+              <span class="bar-label" :title="item.category">{{ item.category }}</span>
+              <div class="bar-track"><div class="bar-fill" :style="{ width: percent(item.count, taskCategoryMax) }"></div></div>
+              <span class="bar-value">{{ item.count }}</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel dashboard-card">
+          <div class="panel-head">
+            <div>
+              <h3>记录标签分布</h3>
+              <p class="muted">当前可见记录中使用最多的 12 个标签</p>
+            </div>
+          </div>
+          <UiEmptyState v-if="!data.tagDistribution?.length" icon="tag" title="暂无标签" description="在记录编辑器中添加标签后，这里会显示标签分布。" />
+          <div v-else class="bar-chart">
+            <div v-for="item in data.tagDistribution" :key="item.tag" class="bar-row">
+              <span class="bar-label"><UiBadge tone="gray">#{{ item.tag }}</UiBadge></span>
+              <div class="bar-track"><div class="bar-fill" :style="{ width: percent(item.count, tagMax) }"></div></div>
+              <span class="bar-value">{{ item.count }}</span>
+            </div>
+          </div>
+          <div v-if="data.latestSnapshotDate" class="snapshot-note">每日维度快照：{{ data.latestSnapshotDate }}</div>
+        </section>
+
+        <section class="panel dashboard-card">
+          <div class="panel-head">
+            <div>
               <h3>最新动态</h3>
-              <p class="muted">最近提交的产品特征，点击可进入项目</p>
+              <p class="muted">最近提交的研发过程记录，点击可进入项目</p>
             </div>
           </div>
           <UiEmptyState v-if="!data.recentRecords.length" icon="inbox" title="暂无提交" />
@@ -227,4 +264,5 @@ const percent = (value, max) => `${Math.round(value / max * 100)}%`;
 
 <style scoped>
 .dashboard-project-filter { max-width: 320px; min-height: 36px; padding: 6px 10px; border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: #fff; color: var(--ink); font-size: 12px; }
+.snapshot-note { margin-top: 12px; color: var(--muted); font-size: 10px; text-align: right; }
 </style>

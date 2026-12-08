@@ -12,13 +12,14 @@
     "start": "node --experimental-sqlite --env-file-if-exists=.env server/index.js",
     "mcp": "node mcp/server.js",
     "test:mcp": "node --experimental-sqlite tests/mcp.mjs && node --experimental-sqlite tests/mcp-http.mjs",
-    "test": "node --experimental-sqlite tests/smoke.mjs && node --experimental-sqlite tests/techexcel.mjs && node --experimental-sqlite tests/ui-api.mjs && node --experimental-sqlite tests/record-types.mjs && node --experimental-sqlite tests/standards.mjs && node --experimental-sqlite tests/conclusion-docs.mjs",
+    "test": "node --experimental-sqlite tests/smoke.mjs && node --experimental-sqlite tests/techexcel.mjs && node --experimental-sqlite tests/ui-api.mjs && node --experimental-sqlite tests/record-types.mjs && node --experimental-sqlite tests/standards.mjs && node --experimental-sqlite tests/conclusion-docs.mjs && node --experimental-sqlite tests/open-api.mjs",
     "test:smoke": "node --experimental-sqlite tests/smoke.mjs",
     "test:techexcel": "node --experimental-sqlite tests/techexcel.mjs",
     "test:ui-api": "node --experimental-sqlite tests/ui-api.mjs",
     "test:record-types": "node --experimental-sqlite tests/record-types.mjs",
     "test:standards": "node --experimental-sqlite tests/standards.mjs",
-    "test:conclusions": "node --experimental-sqlite tests/conclusion-docs.mjs"
+    "test:conclusions": "node --experimental-sqlite tests/conclusion-docs.mjs",
+    "test:open-api": "node --experimental-sqlite tests/open-api.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

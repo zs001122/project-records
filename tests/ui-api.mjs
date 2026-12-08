@@ -103,9 +103,9 @@ try {
   assert.equal((await call('/api/projects', { user: 'hw' })).data.total, 0);
 
   // 记录：创建、筛选、排序、分页、只看本人
-  const record1 = await call('/api/records', { user: 'sw', method: 'POST', body: { projectCode: 'PRJ-001', section: 'software', content: '依赖已确认，风险降低', taskId: '1001' } });
+  const record1 = await call('/api/records', { user: 'sw', method: 'POST', body: { projectCode: 'PRJ-001', section: 'software', content: '依赖已确认，风险降低', taskId: '1001', tags: ['依赖', '联调'] } });
   assert.equal(record1.status, 201);
-  await call('/api/records', { user: 'sw', method: 'POST', body: { projectCode: 'PRJ-001', section: 'software', content: '接口联调排期' } });
+  await call('/api/records', { user: 'sw', method: 'POST', body: { projectCode: 'PRJ-001', section: 'software', content: '接口联调排期', tags: ['联调'] } });
   await call('/api/records', { user: 'pm', method: 'POST', body: { projectCode: 'PRJ-001', section: 'manager', content: '本周评审风险' } });
 
   const all = await call('/api/projects/PRJ-001/records', { user: 'pm' });
@@ -136,6 +136,9 @@ try {
   assert.equal(dashboard.data.totals.openTasks, 2);
   assert.ok(dashboard.data.taskStatusDistribution.find(item => item.status === '新任务' && item.count === 2));
   assert.ok(dashboard.data.recordTypeDistribution.find(item => item.type === 'product_feature' && item.count === 3));
+  assert.ok(dashboard.data.taskCategoryDistribution.find(item => item.category === '项目任务' && item.count === 3));
+  assert.ok(dashboard.data.tagDistribution.find(item => item.tag === '联调' && item.count === 2));
+  assert.ok(dashboard.data.tagDistribution.find(item => item.tag === '依赖' && item.count === 1));
   const projectDashboard = await call('/api/dashboard?projectCode=PRJ-001', { user: 'admin' });
   assert.equal(projectDashboard.data.totals.tasks, 2);
   assert.equal(projectDashboard.data.totals.projects, 1);
