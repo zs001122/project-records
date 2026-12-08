@@ -9,6 +9,8 @@ import { projectPermissions, getSystemCapabilities, writeAudit, ALLOWED_CAPABILI
 import { featureEnabled, globalFeatures, projectFeatures, FEATURE_DEFAULTS, FEATURE_LABELS, listFeatureFlags } from './features.js';
 import { generateReport } from './ai.js';
 import { getMcpTokenStatus, issueMcpToken } from './mcp-tokens.js';
+import { runImport } from './techexcel/index.js';
+import { rulesView, saveRules } from './techexcel/rules.js';
 import { handleMcpRequest } from '../mcp/remote.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -76,6 +78,23 @@ const withAdmin = async (req, res, capability = 'admin:project') => {
 };
 const rowToRecord = r => ({ ...r, images: JSON.parse(r.images || '[]') });
 const publicUser = user => ({ id: user.id, name: user.name, businessRoles: user.businessRoles || [], isAdmin: !!user.isAdmin });
+
+// 记录关联任务：任务必须属于同一项目，task_id 存 techexcel 任务号
+function resolveTask(projectCode, taskId) {
+  const key = String(taskId ?? '').trim();
+  if (!key) return null;
+  const task = db.prepare('SELECT techexcel_bug_id, title FROM tasks WHERE project_code = ? AND techexcel_bug_id = ?')
+    .get(projectCode, key);
+  if (!task) throw new Error('任务不属于该项目');
+  return task;
+}
+
+const TASK_TITLE_STMT = db.prepare('SELECT title FROM tasks WHERE project_code = ? AND techexcel_bug_id = ?');
+function recordView(row) {
+  const record = rowToRecord(row);
+  if (record.task_id) record.task_title = TASK_TITLE_STMT.get(row.project_code, String(record.task_id))?.title || '';
+  return record;
+}
 
 function deleteImages(images) {
   for (const url of images || []) {
@@ -157,6 +176,8 @@ function projectView(user, project) {
     code: project.code,
     name: project.name,
     owners: project.owners,
+    techexcelName: project.techexcel_name || '',
+    businessUnit: project.business_unit || '',
     writable: perm.writable,
     canViewAll: perm.canViewAll,
     canAppend: perm.canAppend,
@@ -439,6 +460,150 @@ app.put('/api/projects/:code/grants', async (req, res) => {
   res.json({ ok: true, projectCode: project.code, userId: targetId, capabilities: clean, expiresAt });
 });
 
+// techexcel 导入（KB-10～16）：管理员上传导出 CSV；同一文件默认不重复导入，规则调整后可强制重放
+app.post('/api/admin/techexcel/import', express.raw({ type: () => true, limit: '100mb' }), async (req, res) => {
+  const user = await withAdmin(req, res); if (!user) return;
+  if (!Buffer.isBuffer(req.body) || !req.body.length) return fail(res, 400, '请上传 techexcel 导出的 CSV 文件');
+  const fileName = String(req.query.fileName || '').trim() || 'techexcel-export.csv';
+  const force = String(req.query.force || '') === 'true';
+  const dryRun = String(req.query.dryRun || '') === 'true';
+  try {
+    const result = await runImport({ buffer: req.body, fileName, force, dryRun, actorId: user.id });
+    if (!result.duplicated && !dryRun) {
+      writeAudit(user.id, 'techexcel.import', 'sync_run', String(result.runId), {
+        file: result.file,
+        sha256: result.sha256,
+        rulesVersion: result.rulesVersion,
+        inserted: result.inserted,
+        updated: result.updated,
+        skipped: result.skippedCount
+      });
+    }
+    res.json(result);
+  } catch (e) { fail(res, 400, e.message); }
+});
+
+app.get('/api/admin/techexcel/runs', async (req, res) => {
+  const user = await withAdmin(req, res); if (!user) return;
+  const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 10));
+  const runs = db.prepare('SELECT * FROM sync_runs ORDER BY id DESC LIMIT ?').all(limit).map(run => ({
+    ...run,
+    unmatched_assignees: JSON.parse(run.unmatched_assignees || '[]'),
+    errors: JSON.parse(run.errors || '[]')
+  }));
+  res.json({ runs });
+});
+
+app.get('/api/admin/techexcel/rules', async (req, res) => {
+  const user = await withAdmin(req, res); if (!user) return;
+  res.json(rulesView());
+});
+
+app.put('/api/admin/techexcel/rules', async (req, res) => {
+  const user = await withAdmin(req, res); if (!user) return;
+  try {
+    const saved = saveRules(req.body?.rules, user.id);
+    writeAudit(user.id, 'techexcel.rules.update', 'system', 'techexcel_rules', { version: saved.version, changed: saved.changed });
+    res.json(saved);
+  } catch (e) { fail(res, 400, e.message); }
+});
+
+app.get('/api/admin/techexcel/aliases', async (req, res) => {
+  const user = await withAdmin(req, res); if (!user) return;
+  const counts = new Map();
+  for (const row of db.prepare('SELECT assignee_names FROM tasks').all()) {
+    for (const name of JSON.parse(row.assignee_names || '[]')) counts.set(name, (counts.get(name) || 0) + 1);
+  }
+  const aliases = db.prepare(`SELECT raw_name, user_id, note, updated_by, updated_at FROM name_aliases
+    WHERE source = 'techexcel' ORDER BY raw_name`).all()
+    .map(alias => ({ ...alias, taskCount: counts.get(alias.raw_name) || 0 }));
+  res.json({ aliases, users: listLocalUsers() });
+});
+
+// 姓名别名：指定平台用户后回填已有任务的 assignee_ids；置空表示确认不映射
+app.put('/api/admin/techexcel/aliases/:rawName', async (req, res) => {
+  const user = await withAdmin(req, res); if (!user) return;
+  const rawName = String(req.params.rawName || '').trim();
+  if (!rawName) return fail(res, 400, '姓名不能为空');
+  const userId = String(req.body?.userId || '').trim() || null;
+  if (userId && !db.prepare("SELECT id FROM local_users WHERE id = ? AND status = 'active'").get(userId)) {
+    return fail(res, 404, '平台用户不存在');
+  }
+  const note = userId ? '管理员指定映射' : '管理员确认不映射';
+  const t = now();
+  const existing = db.prepare("SELECT raw_name FROM name_aliases WHERE source = 'techexcel' AND raw_name = ?").get(rawName);
+  if (existing) {
+    db.prepare("UPDATE name_aliases SET user_id = ?, note = ?, updated_by = ?, updated_at = ? WHERE source = 'techexcel' AND raw_name = ?")
+      .run(userId, note, user.id, t, rawName);
+  } else {
+    db.prepare(`INSERT INTO name_aliases(source, raw_name, user_id, note, updated_by, updated_at)
+      VALUES ('techexcel', ?, ?, ?, ?, ?)`).run(rawName, userId, note, user.id, t);
+  }
+  const updatedTasks = userId ? backfillAlias(rawName, userId) : 0;
+  writeAudit(user.id, 'techexcel.alias.update', 'name_alias', rawName, { userId, updatedTasks });
+  res.json({ ok: true, rawName, userId, updatedTasks });
+});
+
+function backfillAlias(rawName, userId) {
+  let changed = 0;
+  const rows = db.prepare('SELECT project_code, techexcel_bug_id, assignee_ids, assignee_names FROM tasks WHERE assignee_names LIKE ?')
+    .all(`%${rawName}%`);
+  for (const row of rows) {
+    const names = JSON.parse(row.assignee_names || '[]');
+    if (!names.includes(rawName)) continue;
+    const ids = JSON.parse(row.assignee_ids || '[]');
+    if (ids.includes(userId)) continue;
+    ids.push(userId);
+    db.prepare('UPDATE tasks SET assignee_ids = ? WHERE project_code = ? AND techexcel_bug_id = ?')
+      .run(JSON.stringify(ids), row.project_code, row.techexcel_bug_id);
+    changed++;
+  }
+  return changed;
+}
+
+// 项目任务（techexcel 只读镜像）：按状态、负责人、关键词筛选，按项目权限裁剪
+app.get('/api/projects/:code/tasks', async (req, res) => {
+  const user = await withUser(req, res); if (!user) return;
+  const ctx = withProject(user, req.params.code, res); if (!ctx) return;
+  if (!featureOrFail(user, ctx.project, 'task.read', res)) return;
+  const status = String(req.query.status || '').trim();
+  const assignee = String(req.query.assignee || '').trim();
+  const keyword = String(req.query.q || '').trim().toLowerCase();
+  const page = Math.max(1, Number(req.query.page) || 1);
+  const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize) || 20));
+
+  const rows = db.prepare(`SELECT * FROM tasks WHERE project_code = ?
+    ORDER BY CASE WHEN actual_end IS NULL THEN 0 ELSE 1 END, COALESCE(plan_end, '') DESC, techexcel_bug_id + 0 DESC`)
+    .all(ctx.project.code)
+    .map(row => ({
+      ...row,
+      assignee_ids: JSON.parse(row.assignee_ids || '[]'),
+      assignee_names: JSON.parse(row.assignee_names || '[]')
+    }));
+  const filtered = rows.filter(task => {
+    if (status && task.status !== status) return false;
+    if (assignee && !task.assignee_ids.includes(assignee)) return false;
+    if (keyword && !`${task.title} ${task.techexcel_bug_id}`.toLowerCase().includes(keyword)) return false;
+    return true;
+  });
+  const statuses = [];
+  for (const task of rows) {
+    const found = statuses.find(item => item.status === task.status);
+    if (found) found.count++;
+    else statuses.push({ status: task.status, count: 1 });
+  }
+  statuses.sort((a, b) => b.count - a.count);
+  const start = (page - 1) * pageSize;
+  res.json({
+    tasks: filtered.slice(start, start + pageSize),
+    total: filtered.length,
+    page,
+    pageSize,
+    statuses,
+    syncedAt: rows.reduce((latest, task) => (task.synced_at > latest ? task.synced_at : latest), '') || null
+  });
+});
+
 // 记录列表：有全部时间轴资格看全部，否则只看自己
 app.get('/api/projects/:code/records', async (req, res) => {
   const user = await withUser(req, res); if (!user) return;
@@ -453,13 +618,13 @@ app.get('/api/projects/:code/records', async (req, res) => {
   const rows = canAll
     ? db.prepare('SELECT * FROM records WHERE project_code = ? AND type = ? ORDER BY created_at ASC').all(ctx.project.code, type)
     : db.prepare('SELECT * FROM records WHERE project_code = ? AND type = ? AND author_id = ? ORDER BY created_at ASC').all(ctx.project.code, type, user.id);
-  res.json({ records: rows.map(rowToRecord), canViewAll: canAll, writable: ctx.perm.writable });
+  res.json({ records: rows.map(recordView), canViewAll: canAll, writable: ctx.perm.writable });
 });
 
-// 新增记录（每次提交一条）
+// 新增记录（每次提交一条），可选关联本项目的一个 techexcel 任务
 app.post('/api/records', async (req, res) => {
   const user = await withUser(req, res); if (!user) return;
-  const { projectCode, section, content = '', images = [], type = 'product_feature' } = req.body || {};
+  const { projectCode, section, content = '', images = [], type = 'product_feature', taskId = null } = req.body || {};
   const ctx = withProject(user, projectCode, res); if (!ctx) return;
   if (!SECTION_KEYS.includes(section)) return fail(res, 400, '未知板块');
   if (!['product_feature', 'knowledge_experience'].includes(type)) return fail(res, 400, '未知记录种类');
@@ -472,22 +637,23 @@ app.post('/api/records', async (req, res) => {
   const existingId = idempotentResource(req, user, 'records.create');
   if (existingId) {
     const existing = db.prepare('SELECT * FROM records WHERE id = ?').get(existingId);
-    if (existing) return res.json(rowToRecord(existing));
+    if (existing) return res.json(recordView(existing));
   }
 
   try {
+    const task = resolveTask(ctx.project.code, taskId);
     const cleanImages = prepareRecordImages(user, images);
     const text = validateRecordContent(content, cleanImages);
     const t = now();
     const info = db.prepare(`INSERT INTO records
-      (project_code, section, type, content, images, author_id, author_name, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(ctx.project.code, section, type, text, JSON.stringify(cleanImages), user.id, user.name, t, t);
+      (project_code, section, type, content, images, author_id, author_name, created_at, updated_at, task_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(ctx.project.code, section, type, text, JSON.stringify(cleanImages), user.id, user.name, t, t, task ? task.techexcel_bug_id : null);
     const recordId = Number(info.lastInsertRowid);
     bindRecordImages(recordId, cleanImages);
     saveIdempotency(req, user, 'records.create', recordId);
-    writeAudit(user.id, 'record.create', 'record', recordId, { projectCode: ctx.project.code, section, type });
-    res.status(201).json(rowToRecord(db.prepare('SELECT * FROM records WHERE id = ?').get(recordId)));
+    writeAudit(user.id, 'record.create', 'record', recordId, { projectCode: ctx.project.code, section, type, taskId: task?.techexcel_bug_id || null });
+    res.status(201).json(recordView(db.prepare('SELECT * FROM records WHERE id = ?').get(recordId)));
   } catch (e) { fail(res, 400, e.message); }
 });
 
@@ -504,17 +670,19 @@ app.put('/api/records/:id', async (req, res) => {
   if (!directWrite && !appendWrite) return fail(res, 403, '当前已无该板块写入权限');
   const featureKey = directWrite ? `record.${old.type}.write` : 'timeline.product_feature.append';
   if (!featureOrFail(user, ctx.project, featureKey, res)) return;
-  const { content = '', images = [] } = req.body || {};
+  const { content = '', images = [], taskId } = req.body || {};
   try {
+    const task = taskId === undefined ? { keep: true } : resolveTask(old.project_code, taskId);
     const cleanImages = prepareRecordImages(user, images, old);
     const text = validateRecordContent(content, cleanImages);
-    db.prepare('UPDATE records SET content = ?, images = ?, updated_at = ? WHERE id = ?')
-      .run(text, JSON.stringify(cleanImages), now(), id);
+    const nextTaskId = task === null ? null : (task.keep ? old.task_id : task.techexcel_bug_id);
+    db.prepare('UPDATE records SET content = ?, images = ?, updated_at = ?, task_id = ? WHERE id = ?')
+      .run(text, JSON.stringify(cleanImages), now(), nextTaskId, id);
     bindRecordImages(id, cleanImages);
     const oldImages = JSON.parse(old.images || '[]');
     deleteImages(oldImages.filter(url => !cleanImages.includes(url)));
-    writeAudit(user.id, 'record.update', 'record', id, { projectCode: old.project_code, section: old.section });
-    res.json(rowToRecord(db.prepare('SELECT * FROM records WHERE id = ?').get(id)));
+    writeAudit(user.id, 'record.update', 'record', id, { projectCode: old.project_code, section: old.section, taskId: nextTaskId });
+    res.json(recordView(db.prepare('SELECT * FROM records WHERE id = ?').get(id)));
   } catch (e) { fail(res, 400, e.message); }
 });
 

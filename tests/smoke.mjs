@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -39,6 +40,21 @@ async function waitReady() {
   throw new Error('测试服务启动超时');
 }
 
+// 身份模型已改为平台本地用户：先写入 active 用户，再用本地用户 ID 配置项目负责人。
+// Casdoor 未配置时 Mock 登录按本地用户 ID 解析，所以这里直接建库记录即可。
+function seedLocalUsers(users) {
+  const seed = new DatabaseSync(path.join(DATA_DIR, 'records.db'));
+  try {
+    const insert = seed.prepare(`INSERT OR IGNORE INTO local_users
+      (id, casdoor_sub, account_name, display_name, status, created_at, updated_at)
+      VALUES (?, NULL, ?, ?, 'active', ?, ?)`);
+    const t = new Date().toISOString();
+    for (const [id, name] of users) insert.run(id, id, name, t, t);
+  } finally {
+    seed.close();
+  }
+}
+
 const owners = {
   manager: { id: 'pm', name: '项目经理' },
   product: { id: 'pd', name: '产品经理' },
@@ -68,6 +84,7 @@ try {
   server.stdout.on('data', chunk => { logs += chunk; });
   server.stderr.on('data', chunk => { logs += chunk; });
   await waitReady();
+  seedLocalUsers([['pm', '项目经理'], ['pm2', '经理二'], ['pd', '产品经理'], ['sw', '软件负责人'], ['hw', '硬件负责人']]);
 
   // 未登录与本地管理员初始化
   assert.equal((await call('/api/context')).status, 401);

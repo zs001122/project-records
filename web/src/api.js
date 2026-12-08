@@ -13,7 +13,8 @@ async function request(url, options = {}) {
     credentials: 'include',
     ...init,
     headers: {
-      ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+      // File/Blob 直接作为请求体上传（techexcel 导出文件），其余按 JSON 提交
+      ...(init.body && !(init.body instanceof Blob) ? { 'Content-Type': 'application/json' } : {}),
       ...(init.headers || {})
     }
   });
@@ -39,6 +40,7 @@ export const api = {
   features: () => request('/api/features'),
   dashboard: () => request('/api/dashboard'),
   records: (code, type = 'product_feature') => request(`/api/projects/${encodeURIComponent(code)}/records`, { query: { type } }),
+  tasks: (code, query = {}) => request(`/api/projects/${encodeURIComponent(code)}/tasks`, { query }),
   addRecord: (body) => request('/api/records', json('POST', body, { 'Idempotency-Key': idKey() })),
   editRecord: (id, body) => request(`/api/records/${id}`, json('PUT', body)),
   deleteRecord: (id) => request(`/api/records/${id}`, { method: 'DELETE' }),
@@ -72,5 +74,18 @@ export const api = {
   updateRolePermissions: (role, capabilities) => request(`/api/admin/roles/${encodeURIComponent(role)}/permissions`, json('PUT', { capabilities })),
   updateUserRoles: (userId, roles) => request(`/api/admin/users/${encodeURIComponent(userId)}/roles`, json('PUT', { roles })),
   adminFeatures: () => request('/api/admin/features'),
-  updateFeature: (key, body) => request(`/api/admin/features/${encodeURIComponent(key)}`, json('PUT', body))
+  updateFeature: (key, body) => request(`/api/admin/features/${encodeURIComponent(key)}`, json('PUT', body)),
+
+  // techexcel 导入与处理规则（管理员）
+  importTechExcel: (file, { force = false, dryRun = false } = {}) => request('/api/admin/techexcel/import', {
+    method: 'POST',
+    query: { fileName: file.name, force: force ? 'true' : '', dryRun: dryRun ? 'true' : '' },
+    body: file,
+    headers: { 'Content-Type': 'application/octet-stream' }
+  }),
+  techExcelRuns: () => request('/api/admin/techexcel/runs'),
+  techExcelRules: () => request('/api/admin/techexcel/rules'),
+  updateTechExcelRules: (rules) => request('/api/admin/techexcel/rules', json('PUT', { rules })),
+  techExcelAliases: () => request('/api/admin/techexcel/aliases'),
+  updateTechExcelAlias: (rawName, userId) => request(`/api/admin/techexcel/aliases/${encodeURIComponent(rawName)}`, json('PUT', { userId }))
 };

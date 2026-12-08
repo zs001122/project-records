@@ -11,7 +11,10 @@
     "build": "vite build --config web/vite.config.js",
     "start": "node --experimental-sqlite --env-file-if-exists=.env server/index.js",
     "mcp": "node mcp/server.js",
-    "test:mcp": "node --experimental-sqlite tests/mcp.mjs && node --experimental-sqlite tests/mcp-http.mjs"
+    "test:mcp": "node --experimental-sqlite tests/mcp.mjs && node --experimental-sqlite tests/mcp-http.mjs",
+    "test": "node --experimental-sqlite tests/smoke.mjs && node --experimental-sqlite tests/techexcel.mjs",
+    "test:smoke": "node --experimental-sqlite tests/smoke.mjs",
+    "test:techexcel": "node --experimental-sqlite tests/techexcel.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

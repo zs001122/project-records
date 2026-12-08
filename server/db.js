@@ -146,6 +146,69 @@ db.exec(`
     created_at TEXT NOT NULL,
     PRIMARY KEY (key, user_id, endpoint)
   );
+
+  -- techexcel 任务只读镜像：主键为 (项目编码, techexcel 任务号)，见附录 A.2
+  CREATE TABLE IF NOT EXISTS tasks (
+    project_code TEXT NOT NULL,
+    techexcel_bug_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT '',
+    priority TEXT NOT NULL DEFAULT '',
+    milestone TEXT NOT NULL DEFAULT '',
+    milestone_stage TEXT NOT NULL DEFAULT '',
+    business_unit TEXT NOT NULL DEFAULT '',
+    assignee_ids TEXT NOT NULL DEFAULT '[]',
+    assignee_names TEXT NOT NULL DEFAULT '[]',
+    plan_start TEXT,
+    plan_end TEXT,
+    actual_end TEXT,
+    est_hours REAL,
+    spent_hours REAL,
+    source_updated_at TEXT,
+    synced_at TEXT NOT NULL,
+    PRIMARY KEY (project_code, techexcel_bug_id)
+  );
+  CREATE INDEX IF NOT EXISTS idx_tasks_project_status ON tasks(project_code, status);
+  CREATE INDEX IF NOT EXISTS idx_tasks_project_assignee ON tasks(project_code, assignee_ids);
+
+  -- 每次导入留痕：文件哈希防重复导入，rules_version 记录当时使用的处理规则版本
+  CREATE TABLE IF NOT EXISTS sync_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source TEXT NOT NULL,
+    input_file TEXT NOT NULL DEFAULT '',
+    file_sha256 TEXT NOT NULL DEFAULT '',
+    rules_version INTEGER NOT NULL DEFAULT 0,
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    inserted INTEGER NOT NULL DEFAULT 0,
+    updated INTEGER NOT NULL DEFAULT 0,
+    skipped INTEGER NOT NULL DEFAULT 0,
+    unmatched_assignees TEXT NOT NULL DEFAULT '[]',
+    errors TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'success',
+    actor_id TEXT NOT NULL DEFAULT ''
+  );
+  CREATE INDEX IF NOT EXISTS idx_sync_runs_source ON sync_runs(source, started_at);
+
+  -- 清洗与重构规则的可调整项：代码默认为基线，库内配置覆盖默认值
+  CREATE TABLE IF NOT EXISTS techexcel_rules (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_by TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+  );
+
+  -- 姓名到本地用户的手工映射；user_id 为空表示确认不映射
+  CREATE TABLE IF NOT EXISTS name_aliases (
+    source TEXT NOT NULL,
+    raw_name TEXT NOT NULL,
+    user_id TEXT,
+    note TEXT NOT NULL DEFAULT '',
+    updated_by TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (source, raw_name)
+  );
 `);
 
 function ensureColumn(table, column, definition) {
@@ -162,6 +225,13 @@ ensureColumn('reports', 'status', "TEXT NOT NULL DEFAULT 'success'");
 ensureColumn('reports', 'error_message', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('local_users', 'title', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('local_users', 'department', "TEXT NOT NULL DEFAULT ''");
+// techexcel 项目信息：编码即项目编码，原始全名与事业部单独保存，不覆盖平台自己维护的名称和负责人
+ensureColumn('projects', 'techexcel_project_key', 'TEXT');
+ensureColumn('projects', 'techexcel_name', 'TEXT');
+ensureColumn('projects', 'business_unit', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('projects', 'archived', 'INTEGER NOT NULL DEFAULT 0');
+// 记录可关联一个 techexcel 任务（KB-14）
+ensureColumn('records', 'task_id', 'INTEGER');
 
 export const SECTIONS = [
   { key: 'software', label: '软件' },
@@ -220,12 +290,14 @@ export function validateProjectInput({ code, name }) {
 }
 
 export function getProjects() {
-  return db.prepare('SELECT code, name, owners FROM projects ORDER BY code').all()
+  return db.prepare(`SELECT code, name, owners, techexcel_project_key, techexcel_name, business_unit, archived
+    FROM projects ORDER BY code`).all()
     .map(p => ({ ...p, owners: JSON.parse(p.owners) }));
 }
 
 export function getProject(code) {
-  const row = db.prepare('SELECT code, name, owners FROM projects WHERE code = ?').get(code);
+  const row = db.prepare(`SELECT code, name, owners, techexcel_project_key, techexcel_name, business_unit, archived
+    FROM projects WHERE code = ?`).get(code);
   return row ? { ...row, owners: JSON.parse(row.owners) } : null;
 }
 

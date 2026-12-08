@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { api } from '../api.js';
 import UserSelect from './UserSelect.vue';
+import TechExcelPanel from './TechExcelPanel.vue';
 
 const props = defineProps({ ctx: { type: Object, required: true } });
 const emit = defineEmits(['close', 'changed']);
@@ -176,6 +177,10 @@ function toggleRoleCapability(capability, checked) {
       <button v-if="canRoles" :class="['admin-view-tab', { active: tab === 'roles' }]" @click="tab = 'roles'">
         <strong>业务角色</strong>
         <span>分配系统角色并维护角色能力</span>
+      </button>
+      <button v-if="canRoles" :class="['admin-view-tab', { active: tab === 'techexcel' }]" @click="tab = 'techexcel'">
+        <strong>techexcel 导入</strong>
+        <span>导入项目任务、维护处理规则与姓名映射</span>
       </button>
     </nav>
 
@@ -406,6 +411,10 @@ function toggleRoleCapability(capability, checked) {
         </div>
       </section>
     </template>
+
+    <template v-else-if="tab === 'techexcel' && canRoles">
+      <TechExcelPanel />
+    </template>
   </div>
 </template>
 
@@ -415,7 +424,7 @@ function toggleRoleCapability(capability, checked) {
 .admin-priority { display: flex; flex: 0 0 auto; flex-direction: column; gap: 4px; padding: 13px 16px; border-left: 3px solid #7c9ef2; border-radius: 4px 10px 10px 4px; background: rgba(255,255,255,.8); }
 .admin-priority span { color: var(--muted); font-size: 11px; }
 .admin-priority strong { color: #38547e; font-size: 12px; }
-.admin-view-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 20px; }
+.admin-view-tabs { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 20px; }
 .admin-view-tab { display: flex; flex-direction: column; gap: 3px; padding: 15px 18px; border: 1px solid var(--line); border-radius: 13px; background: #fff; color: var(--ink); text-align: left; cursor: pointer; transition: border-color .15s, background .15s, box-shadow .15s; }
 .admin-view-tab strong { font-size: 14px; }
 .admin-view-tab span { color: var(--muted); font-size: 12px; }

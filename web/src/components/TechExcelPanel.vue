@@ -1,0 +1,247 @@
+<script setup>
+import { computed, onMounted, ref } from 'vue';
+import { api } from '../api.js';
+
+const busy = ref(false);
+const error = ref('');
+const notice = ref('');
+const file = ref(null);
+const dryRun = ref(false);
+const lastResult = ref(null);
+const runs = ref([]);
+const rules = ref(null);
+const rulesText = ref('');
+const aliases = ref([]);
+const users = ref([]);
+const aliasSelection = ref({});
+const aliasKeyword = ref('');
+const aliasOnlyRelevant = ref(true);
+
+const visibleAliases = computed(() => {
+  const keyword = aliasKeyword.value.trim().toLowerCase();
+  return aliases.value
+    .filter(alias => !aliasOnlyRelevant.value || alias.taskCount > 0 || alias.note.includes('离职'))
+    .filter(alias => !keyword || alias.raw_name.toLowerCase().includes(keyword))
+    .sort((a, b) => b.taskCount - a.taskCount || a.raw_name.localeCompare(b.raw_name, 'zh-Hans-CN'));
+});
+const pendingAliasCount = computed(() => aliases.value.filter(alias => !alias.user_id).length);
+
+const summary = computed(() => {
+  const result = lastResult.value;
+  if (!result) return '';
+  if (result.duplicated) return result.message;
+  const tasks = result.dryRun ? result.tasks : result.inserted + result.updated;
+  const skipped = result.dryRun ? result.skipped.length : result.skippedCount;
+  return `${result.dryRun ? '试运行' : '导入'}：任务 ${tasks} 条（新增 ${result.dryRun ? '—' : result.inserted} / 更新 ${result.dryRun ? '—' : result.updated}），跳过 ${skipped} 条，未匹配姓名 ${result.unmatchedAssignees.length} 个，规则版本 ${result.rulesVersion}`;
+});
+const skippedBuckets = computed(() => {
+  const groups = new Map();
+  for (const item of lastResult.value?.skipped || []) {
+    const key = item.reason === 'department_bucket' ? '部门桶' : '导入窗口外';
+    if (!groups.has(key)) groups.set(key, new Set());
+    groups.get(key).add(item.projectCode);
+  }
+  return [...groups.entries()].map(([label, codes]) => `${label}：${codes.size} 个项目编码`).join('；');
+});
+
+async function load() {
+  busy.value = true; error.value = '';
+  try {
+    const [runData, ruleData, aliasData] = await Promise.all([
+      api.techExcelRuns(),
+      api.techExcelRules(),
+      api.techExcelAliases()
+    ]);
+    runs.value = runData.runs;
+    rules.value = ruleData;
+    rulesText.value = JSON.stringify(ruleData.rules, null, 2);
+    aliases.value = aliasData.aliases;
+    users.value = aliasData.users;
+  } catch (e) { error.value = e.message; }
+  finally { busy.value = false; }
+}
+onMounted(load);
+
+function onFile(event) {
+  file.value = event.target.files?.[0] || null;
+  lastResult.value = null;
+}
+
+async function runImport(force = false) {
+  if (!file.value) { error.value = '请先选择 techexcel 导出的 CSV 文件'; return; }
+  busy.value = true; error.value = ''; notice.value = '';
+  try {
+    const result = await api.importTechExcel(file.value, { force, dryRun: dryRun.value });
+    lastResult.value = result;
+    if (!result.dryRun) {
+      notice.value = result.duplicated ? result.message : '导入完成，任务与项目已更新。';
+      await load();
+    }
+  } catch (e) { error.value = e.message; }
+  finally { busy.value = false; }
+}
+
+async function saveRules() {
+  let parsed;
+  try { parsed = JSON.parse(rulesText.value); } catch (e) { error.value = `规则 JSON 解析失败：${e.message}`; return; }
+  busy.value = true; error.value = ''; notice.value = '';
+  try {
+    const saved = await api.updateTechExcelRules(parsed);
+    notice.value = `规则已保存，版本 ${saved.version}。调整前导入的记录仍保留当时的规则版本。`;
+    await load();
+  } catch (e) { error.value = e.message; }
+  finally { busy.value = false; }
+}
+
+function resetRules() {
+  rulesText.value = JSON.stringify(rules.value?.defaults, null, 2);
+  notice.value = '已填入代码默认值，保存后覆盖库内配置。';
+}
+
+async function saveAlias(alias) {
+  const selected = aliasSelection.value[alias.raw_name];
+  const userId = selected === undefined ? (alias.user_id || '') : selected;
+  busy.value = true; error.value = ''; notice.value = '';
+  try {
+    const result = await api.updateTechExcelAlias(alias.raw_name, userId || null);
+    notice.value = `「${alias.raw_name}」${userId ? '已映射到平台用户' : '已标记为不映射'}${result.updatedTasks ? `，回填 ${result.updatedTasks} 条任务` : ''}。`; 
+    await load();
+  } catch (e) { error.value = e.message; }
+  finally { busy.value = false; }
+}
+
+const formatTime = value => value ? new Date(value).toLocaleString('zh-CN') : '—';
+</script>
+
+<template>
+  <div class="techexcel-page">
+    <div v-if="error" class="inline-error">{{ error }}</div>
+    <div v-if="notice" class="inline-success">{{ notice }}</div>
+
+    <section class="panel">
+      <div class="panel-head">
+        <div>
+          <div class="section-eyebrow">TECHEXCEL IMPORT</div>
+          <h2>导入项目与任务</h2>
+          <p class="muted">上传 IT 侧导出的「项目任务关系_按项目任务去重.csv」。源数据结构固定，清洗与重构规则可在下方调整；同一文件默认不重复导入。</p>
+        </div>
+      </div>
+      <div class="import-row">
+        <input type="file" accept=".csv,text/csv" @change="onFile" />
+        <label class="inline-check"><input v-model="dryRun" type="checkbox" /> 只试运行，不写库</label>
+        <button class="btn btn-primary" :disabled="busy || !file" @click="runImport(false)">{{ busy ? '处理中…' : '导入' }}</button>
+        <button class="btn btn-ghost" :disabled="busy || !file" @click="runImport(true)">强制重放</button>
+      </div>
+      <div v-if="summary" class="import-summary">
+        <strong>{{ summary }}</strong>
+        <span v-if="skippedBuckets">{{ skippedBuckets }}</span>
+      </div>
+      <div v-if="lastResult?.unmatchedAssignees?.length" class="unmatched-list">
+        <span class="muted">未匹配姓名：</span>
+        <span v-for="item in lastResult.unmatchedAssignees.slice(0, 20)" :key="item.rawName" class="tag tag-gray">{{ item.rawName }}</span>
+        <span v-if="lastResult.unmatchedAssignees.length > 20" class="muted">等 {{ lastResult.unmatchedAssignees.length }} 个</span>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <div>
+          <div class="section-eyebrow">SYNC RUNS</div>
+          <h2>导入记录</h2>
+          <p class="muted">每次导入的文件哈希、规则版本和写入结果。</p>
+        </div>
+        <span class="count-badge">{{ runs.length }} 次</span>
+      </div>
+      <div v-if="!runs.length" class="empty-inline">还没有导入记录。</div>
+      <table v-else class="tx-table">
+        <thead><tr><th>时间</th><th>文件</th><th>规则版本</th><th>新增</th><th>更新</th><th>跳过</th><th>未匹配姓名</th><th>状态</th></tr></thead>
+        <tbody>
+          <tr v-for="run in runs" :key="run.id">
+            <td>{{ formatTime(run.finished_at || run.started_at) }}</td>
+            <td class="cell-file">{{ run.input_file }}</td>
+            <td>v{{ run.rules_version }}</td>
+            <td>{{ run.inserted }}</td>
+            <td>{{ run.updated }}</td>
+            <td>{{ run.skipped }}</td>
+            <td>{{ run.unmatched_assignees.length }}</td>
+            <td><span :class="['tag', run.status === 'success' ? 'tag-green' : 'tag-danger']">{{ run.status === 'success' ? '成功' : '失败' }}</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <div>
+          <div class="section-eyebrow">PROCESS RULES</div>
+          <h2>处理规则</h2>
+          <p class="muted">当前版本 v{{ rules?.version }}。源数据结构固定，项目规划调整时只改这些规则，不改代码。</p>
+        </div>
+        <button class="btn btn-mini" @click="resetRules">填入默认值</button>
+      </div>
+      <ul v-if="rules" class="rule-notes">
+        <li v-for="(text, key) in rules.sections" :key="key"><strong>{{ key }}</strong>：{{ text }}</li>
+      </ul>
+      <textarea v-model="rulesText" class="rules-editor" rows="14" spellcheck="false"></textarea>
+      <div class="rule-actions">
+        <span class="muted">保存后版本递增，历史导入记录仍保留当时的规则版本。</span>
+        <button class="btn btn-primary" :disabled="busy" @click="saveRules">保存规则</button>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <div>
+          <div class="section-eyebrow">NAME ALIASES</div>
+          <h2>负责人姓名映射</h2>
+          <p class="muted">techexcel 只有中文姓名；未匹配或标注离职的姓名在这里处理，指定用户后回填已有任务。</p>
+        </div>
+        <span class="count-badge">{{ aliases.length }} 个</span>
+      </div>
+      <div class="alias-toolbar">
+        <input v-model="aliasKeyword" placeholder="搜索姓名" autocomplete="off" />
+        <label class="inline-check"><input v-model="aliasOnlyRelevant" type="checkbox" /> 只看有任务或标注离职的姓名</label>
+        <span class="muted">{{ visibleAliases.length }} / {{ aliases.length }} 个，未处理 {{ pendingAliasCount }} 个</span>
+      </div>
+      <div v-if="!visibleAliases.length" class="empty-inline">没有需要处理的姓名。</div>
+      <table v-else class="tx-table">
+        <thead><tr><th>姓名</th><th>任务数</th><th>说明</th><th>映射到平台用户</th><th></th></tr></thead>
+        <tbody>
+          <tr v-for="alias in visibleAliases" :key="alias.raw_name">
+            <td>{{ alias.raw_name }}</td>
+            <td>{{ alias.taskCount }}</td>
+            <td class="muted">{{ alias.note || '—' }}</td>
+            <td>
+              <select v-model="aliasSelection[alias.raw_name]">
+                <option :value="''">不映射</option>
+                <option v-for="user in users" :key="user.id" :value="user.id">{{ user.name }}</option>
+              </select>
+            </td>
+            <td class="cell-action"><button class="btn btn-mini" :disabled="busy" @click="saveAlias(alias)">保存</button></td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+  </div>
+</template>
+
+<style scoped>
+.techexcel-page { display: flex; flex-direction: column; gap: 20px; }
+.import-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.import-row input[type="file"] { flex: 1 1 240px; min-height: 38px; padding: 6px 9px; border: 1px dashed #c9d5e8; border-radius: 9px; background: #fbfcfe; font-size: 12px; }
+.inline-check { display: inline-flex; align-items: center; gap: 6px; color: #5f6f87; font-size: 12px; }
+.import-summary { display: flex; flex-direction: column; gap: 4px; margin-top: 12px; padding: 11px 13px; border-radius: 10px; background: #f6f9ff; color: #3e5d99; font-size: 12px; }
+.import-summary span { color: var(--muted); font-size: 11px; }
+.unmatched-list { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; font-size: 12px; }
+.alias-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 12px; }
+.alias-toolbar input { min-height: 34px; padding: 6px 10px; border: 1px solid #dce3ed; border-radius: 9px; background: #fff; color: var(--ink); font-size: 12px; }
+.tx-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.tx-table th { padding: 8px 9px; border-bottom: 1px solid #e6ebf3; color: #6b7b93; font-weight: 650; text-align: left; white-space: nowrap; }
+.tx-table td { padding: 9px; border-bottom: 1px solid #f0f3f8; color: #40506a; vertical-align: middle; }
+.tx-table select { min-height: 32px; padding: 4px 8px; border: 1px solid #dce3ed; border-radius: 8px; background: #fff; color: var(--ink); }
+.cell-file { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cell-action { text-align: right; }
+.rule-notes { margin: 0 0 12px; padding-left: 18px; color: #5f6f87; font-size: 11px; line-height: 1.7; }
+.rules-editor { width: 100%; padding: 11px 13px; border: 1px solid #dce3ed; border-radius: 10px; background: #fbfcfe; color: #33445f; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.55; }
+.rule-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; }
+</style>

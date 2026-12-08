@@ -1,5 +1,5 @@
 <script setup>
-import { ref, watch, onBeforeUnmount } from 'vue';
+import { ref, watch, onMounted, onBeforeUnmount } from 'vue';
 import { api } from '../api.js';
 
 const props = defineProps({ projectCode: String, section: String, initial: Object });
@@ -14,12 +14,42 @@ const saving = ref(false);
 const saved = ref(false);
 const error = ref('');
 
+// 记录可选关联本项目的一个 techexcel 任务（KB-14）
+const tasks = ref([]);
+const taskId = ref(props.initial?.task_id ? String(props.initial.task_id) : '');
+const taskKeyword = ref('');
+const taskLoading = ref(false);
+let taskTimer;
+
+async function loadTasks() {
+  taskLoading.value = true;
+  try {
+    tasks.value = (await api.tasks(props.projectCode, { q: taskKeyword.value, pageSize: 50 })).tasks;
+  } catch {
+    tasks.value = [];
+  } finally {
+    taskLoading.value = false;
+  }
+}
+onMounted(loadTasks);
+watch(taskKeyword, () => {
+  clearTimeout(taskTimer);
+  taskTimer = setTimeout(loadTasks, 250);
+});
+
 watch(() => props.initial, (v) => {
   text.value = v?.content || '';
   images.value = [...(v?.images || [])];
   pending.value = {};
   saved.value = false;
+  taskId.value = v?.task_id ? String(v.task_id) : '';
 });
+watch(() => props.projectCode, () => {
+  taskId.value = '';
+  taskKeyword.value = '';
+  loadTasks();
+});
+onBeforeUnmount(() => clearTimeout(taskTimer));
 
 async function uploadFile(file) {
   const dataUrl = await new Promise((resolve, reject) => {
@@ -93,7 +123,13 @@ async function save() {
   if (!text.value.trim() && !images.value.length) { error.value = '请填写文字或粘贴至少一张截图'; return; }
   saving.value = true; error.value = '';
   try {
-    const body = { projectCode: props.projectCode, section: props.section, content: text.value, images: images.value };
+    const body = {
+      projectCode: props.projectCode,
+      section: props.section,
+      content: text.value,
+      images: images.value,
+      taskId: taskId.value || null
+    };
     if (props.initial?.id) await api.editRecord(props.initial.id, body);
     else await api.addRecord(body);
     saved.value = true;
@@ -148,6 +184,22 @@ async function save() {
     </div>
 
     <div v-if="error" class="inline-error">{{ error }}</div>
+    <div class="task-picker">
+      <label class="field-label">
+        关联任务（可选）
+        <input v-model="taskKeyword" placeholder="按任务标题或任务号搜索" autocomplete="off" />
+      </label>
+      <select v-model="taskId">
+        <option value="">不关联任务</option>
+        <option v-if="taskId && !tasks.some(t => String(t.techexcel_bug_id) === taskId)" :value="taskId">
+          #{{ taskId }}（当前关联）
+        </option>
+        <option v-for="task in tasks" :key="task.techexcel_bug_id" :value="String(task.techexcel_bug_id)">
+          #{{ task.techexcel_bug_id }} · {{ task.title }}（{{ task.status || '无状态' }}）
+        </option>
+      </select>
+      <small class="muted">{{ taskLoading ? '任务加载中…' : `可选任务 ${tasks.length} 条` }}</small>
+    </div>
     <div class="editor-actions">
       <span class="muted">{{ images.length ? `已添加 ${images.length} 张截图` : '文字和图片至少填写一项' }}</span>
       <button class="btn btn-ghost" @click="cancel">取消</button>
@@ -158,4 +210,7 @@ async function save() {
 
 <style scoped>
 .clipboard-btn { margin-top: 8px; }
+.task-picker { display: grid; gap: 6px; margin-top: 12px; }
+.task-picker input, .task-picker select { width: 100%; min-height: 38px; padding: 7px 10px; border: 1px solid #dce3ed; border-radius: 9px; background: #fff; color: var(--ink); }
+.task-picker small { color: var(--muted); font-size: 11px; }
 </style>

@@ -14,7 +14,8 @@ const canTimeline = computed(() => feature('timeline.product_feature.read.all'))
 const canReport = computed(() => feature('report.view'));
 const canWrite = computed(() => feature('record.product_feature.write'));
 const canAppend = computed(() => feature('timeline.product_feature.append'));
-const initialTab = () => canMine.value ? 'mine' : (canTimeline.value ? 'timeline' : (canReport.value ? 'report' : ''));
+const canTasks = computed(() => feature('task.read'));
+const initialTab = () => canMine.value ? 'mine' : (canTimeline.value ? 'timeline' : (canTasks.value ? 'tasks' : (canReport.value ? 'report' : '')));
 
 const tab = ref(initialTab());
 const records = ref([]);
@@ -23,6 +24,36 @@ const error = ref('');
 const activeSection = ref(props.project.writable[0] || '');
 const appendSection = ref(props.project.writable[0] || 'manager');
 const editing = ref(null);
+
+// 项目任务（techexcel 只读镜像，KB-15）
+const tasks = ref([]);
+const taskTotal = ref(0);
+const taskSyncedAt = ref(null);
+const taskStatuses = ref([]);
+const taskFilters = ref({ status: '', assignee: '', q: '' });
+const taskLoading = ref(false);
+const taskError = ref('');
+const taskPage = ref(1);
+const taskPageSize = 20;
+const taskPages = computed(() => Math.max(1, Math.ceil(taskTotal.value / taskPageSize)));
+const assigneeOptions = computed(() => Object.values(props.project.owners || {}).filter(Boolean)
+  .map(owner => ({ id: owner.id, name: owner.name })));
+
+async function loadTasks(reset = false) {
+  if (!canTasks.value) return;
+  if (reset) taskPage.value = 1;
+  taskLoading.value = true; taskError.value = '';
+  try {
+    const data = await api.tasks(props.project.code, { ...taskFilters.value, page: taskPage.value, pageSize: taskPageSize });
+    tasks.value = data.tasks;
+    taskTotal.value = data.total;
+    taskStatuses.value = data.statuses;
+    taskSyncedAt.value = data.syncedAt;
+  } catch (e) { taskError.value = e.message; }
+  finally { taskLoading.value = false; }
+}
+function setTaskPage(page) { taskPage.value = page; loadTasks(); }
+watch(tab, value => { if (value === 'tasks' && !tasks.value.length && !taskLoading.value) loadTasks(); });
 
 const writableSections = computed(() => props.project.writable
   .map(k => props.sections.find(s => s.key === k)).filter(Boolean));
@@ -42,6 +73,10 @@ watch(() => props.project.code, () => {
   tab.value = initialTab();
   activeSection.value = props.project.writable[0] || '';
   editing.value = null;
+  tasks.value = [];
+  taskTotal.value = 0;
+  taskFilters.value = { status: '', assignee: '', q: '' };
+  taskPage.value = 1;
   load();
 });
 
@@ -106,6 +141,7 @@ async function remove(record) {
     <div class="tabs">
       <button v-if="canMine" :class="['tab', { active: tab === 'mine' }]" @click="tab = 'mine'">我的板块</button>
       <button v-if="canTimeline" :class="['tab', { active: tab === 'timeline' }]" @click="tab = 'timeline'">项目时间轴</button>
+      <button v-if="canTasks" :class="['tab', { active: tab === 'tasks' }]" @click="tab = 'tasks'">项目任务</button>
       <button v-if="canReport" :class="['tab', { active: tab === 'report' }]" @click="tab = 'report'">风险分析报告</button>
     </div>
 
@@ -129,6 +165,8 @@ async function remove(record) {
       <div v-for="r in myRecords" :key="r.id" class="record-card">
         <div class="record-meta">
           <span class="tag tag-gray">{{ sectionLabel(r.section) }}</span>
+          <span v-if="r.task_id" class="tag tag-blue">任务 #{{ r.task_id }}</span>
+          <span v-if="r.task_title" class="task-ref">{{ r.task_title }}</span>
           <span>{{ r.author_name }}</span>
           <span class="muted">{{ new Date(r.created_at).toLocaleString('zh-CN') }}</span>
           <span v-if="r.updated_at !== r.created_at" class="muted">（已编辑）</span>
@@ -163,7 +201,73 @@ async function remove(record) {
       />
     </div>
 
+    <div v-else-if="tab === 'tasks' && canTasks" class="panel">
+      <div class="panel-head">
+        <div>
+          <h3>项目任务</h3>
+          <p class="muted">
+            techexcel 只读任务镜像，按状态、负责人和关键词筛选。
+            {{ taskSyncedAt ? `最近同步 ${new Date(taskSyncedAt).toLocaleString('zh-CN')}` : '尚未导入任务' }}
+          </p>
+        </div>
+        <span class="tag tag-gray">{{ taskTotal }} 条</span>
+      </div>
+      <div class="task-filters">
+        <select v-model="taskFilters.status" @change="loadTasks(true)">
+          <option value="">全部状态</option>
+          <option v-for="item in taskStatuses" :key="item.status" :value="item.status">{{ item.status || '无状态' }}（{{ item.count }}）</option>
+        </select>
+        <select v-model="taskFilters.assignee" @change="loadTasks(true)">
+          <option value="">全部负责人</option>
+          <option v-for="owner in assigneeOptions" :key="owner.id" :value="owner.id">{{ owner.name }}</option>
+        </select>
+        <input v-model="taskFilters.q" placeholder="搜索任务标题或任务号" @keyup.enter="loadTasks(true)" />
+        <button class="btn btn-mini" @click="loadTasks(true)">筛选</button>
+      </div>
+      <div v-if="taskError" class="state-box error">{{ taskError }}</div>
+      <div v-else-if="taskLoading" class="state-box">正在加载任务…</div>
+      <div v-else-if="!tasks.length" class="empty-inline">没有符合条件的任务。管理员导入 techexcel 导出文件后，这里会显示项目任务。</div>
+      <table v-else class="task-table">
+        <thead>
+          <tr><th>任务号</th><th>标题</th><th>状态</th><th>负责人</th><th>计划完成</th><th>实际完成</th><th>花费/预计工时</th></tr>
+        </thead>
+        <tbody>
+          <tr v-for="task in tasks" :key="task.techexcel_bug_id">
+            <td class="code">#{{ task.techexcel_bug_id }}</td>
+            <td>
+              <div class="task-title">{{ task.title }}</div>
+              <span v-if="task.milestone" class="muted">{{ task.milestone }}</span>
+            </td>
+            <td><span :class="['tag', task.actual_end ? 'tag-green' : 'tag-blue']">{{ task.status || '无状态' }}</span></td>
+            <td>{{ task.assignee_names.join('、') || '—' }}</td>
+            <td class="muted cell-date">{{ task.plan_end || '—' }}</td>
+            <td class="muted cell-date">{{ task.actual_end || '—' }}</td>
+            <td class="muted">{{ task.spent_hours ?? '—' }} / {{ task.est_hours ?? '—' }}</td>
+          </tr>
+        </tbody>
+      </table>
+      <div v-if="taskPages > 1" class="task-pager">
+        <button class="btn btn-mini" :disabled="taskPage <= 1" @click="setTaskPage(taskPage - 1)">上一页</button>
+        <span class="muted">{{ taskPage }} / {{ taskPages }}</span>
+        <button class="btn btn-mini" :disabled="taskPage >= taskPages" @click="setTaskPage(taskPage + 1)">下一页</button>
+      </div>
+    </div>
+
     <ReportPanel v-else-if="tab === 'report' && canReport" :project="project" />
     <div v-else class="empty-card">当前账号在此项目没有已开放的功能。</div>
   </div>
 </template>
+
+<style scoped>
+.task-filters { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+.task-filters select, .task-filters input { min-height: 36px; padding: 6px 10px; border: 1px solid #dce3ed; border-radius: 9px; background: #fff; color: var(--ink); font-size: 12px; }
+.task-filters input { flex: 1 1 180px; min-width: 140px; }
+.task-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.task-table th { padding: 8px 10px; border-bottom: 1px solid #e6ebf3; color: #6b7b93; font-weight: 650; text-align: left; white-space: nowrap; }
+.task-table td { padding: 9px 10px; border-bottom: 1px solid #f0f3f8; vertical-align: top; color: #40506a; }
+.task-table tr:last-child td { border-bottom: 0; }
+.task-title { color: #2f4058; font-size: 13px; line-height: 1.5; white-space: pre-wrap; }
+.cell-date { white-space: nowrap; }
+.task-ref { overflow: hidden; max-width: 220px; color: #5b6b84; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.task-pager { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 12px; }
+</style>

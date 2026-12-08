@@ -12,6 +12,8 @@ const date = (s) => new Date(s).toLocaleString('zh-CN', { month: '2-digit', day:
       <div class="timeline-card">
         <div class="record-meta">
           <span class="tag tag-gray">{{ sectionLabel(r.section) }}</span>
+          <span v-if="r.task_id" class="tag tag-blue">任务 #{{ r.task_id }}</span>
+          <span v-if="r.task_title" class="muted">{{ r.task_title }}</span>
           <strong>{{ r.author_name }}</strong>
           <span class="muted">{{ date(r.created_at) }}</span>
           <span v-if="r.updated_at !== r.created_at" class="muted">（已编辑）</span>
