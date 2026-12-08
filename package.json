@@ -1,0 +1,27 @@
+{
+  "name": "gvs-project-records",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "dev": "concurrently -k -n api,web -c cyan,magenta \"node --experimental-sqlite --env-file-if-exists=.env server/index.js\" \"vite --config web/vite.config.js\"",
+    "build": "vite build --config web/vite.config.js",
+    "start": "node --experimental-sqlite --env-file-if-exists=.env server/index.js",
+    "mcp": "node mcp/server.js",
+    "test:mcp": "node --experimental-sqlite tests/mcp.mjs && node --experimental-sqlite tests/mcp-http.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "express": "^4.21.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^5.2.1",
+    "concurrently": "^9.1.2",
+    "vite": "^6.0.7",
+    "vue": "^3.5.13"
+  }
+}

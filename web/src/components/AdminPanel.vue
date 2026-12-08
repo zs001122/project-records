@@ -1,0 +1,532 @@
+<script setup>
+import { computed, onMounted, ref, watch } from 'vue';
+import { api } from '../api.js';
+import UserSelect from './UserSelect.vue';
+
+const props = defineProps({ ctx: { type: Object, required: true } });
+const emit = defineEmits(['close', 'changed']);
+
+const canRoles = computed(() => !!props.ctx.features?.['admin.project.manage']);
+const canFeatures = computed(() => !!props.ctx.features?.['admin.feature.manage']);
+const tab = ref(canFeatures.value ? 'features' : 'roles');
+const loading = ref(false);
+const saving = ref(false);
+const error = ref('');
+const notice = ref('');
+const featureData = ref(null);
+const roleData = ref(null);
+
+const featureKey = ref('record.product_feature.write');
+const scope = ref('global');
+const targetKey = ref('');
+const enabled = ref(true);
+const featureUserDirty = ref(false);
+const userId = ref('');
+const roleUserDirty = ref(false);
+const selectedRoles = ref([]);
+const roleKey = ref('sys_admin');
+const roleCapabilities = ref([]);
+
+const systemRoles = computed(() => roleData.value?.roles.filter(role => role.scope === 'system') || []);
+const systemUserRoles = computed(() => roleData.value?.userRoles.filter(item => item.scope === 'system') || []);
+const selectedUser = computed(() => roleData.value?.users.find(user => user.id === userId.value) || null);
+const selectedRole = computed(() => roleData.value?.roles.find(role => role.key === roleKey.value) || null);
+const featureTargetReady = computed(() => scope.value === 'global' || (!!targetKey.value.trim() && !featureUserDirty.value));
+const boundUserCount = computed(() => new Set(systemUserRoles.value.map(item => item.user_id)).size);
+const scopeLabels = { global: '全局默认', project: '项目覆盖', user: '用户覆盖' };
+const scopeDescriptions = { global: '作为所有项目的默认策略', project: '只影响指定项目', user: '优先于项目和全局策略' };
+const capabilityMeta = {
+  'admin:project': ['项目管理', '创建项目、编辑信息并设置负责人', '系统管理'],
+  'admin:feature': ['功能管理', '配置全局、项目和用户级功能开关', '系统管理'],
+  'timeline:all': ['查看全部时间轴', '查看项目内所有人员提交的记录', '时间轴与报告'],
+  'timeline:append': ['追加任意板块', '以经理身份补充任意板块记录', '时间轴与报告'],
+  'report:view': ['查看风险报告', '阅读项目风险分析报告及历史版本', '时间轴与报告'],
+  'report:generate': ['生成风险报告', '基于产品特征生成新的分析报告', '时间轴与报告'],
+  'section:software': ['软件板块', '填写和维护软件产品特征', '板块填写'],
+  'section:hardware': ['硬件板块', '填写和维护硬件产品特征', '板块填写'],
+  'section:structure': ['结构板块', '填写和维护结构产品特征', '板块填写'],
+  'section:id': ['ID 板块', '填写和维护 ID 产品特征', '板块填写'],
+  'section:manager': ['项目经理板块', '填写和维护项目管理特征', '板块填写'],
+  'section:product': ['产品经理板块', '填写和维护产品管理特征', '板块填写']
+};
+const capabilityGroups = computed(() => {
+  const groups = [];
+  for (const capability of roleData.value?.allowedCapabilities || []) {
+    const meta = capabilityMeta[capability] || [capability, '自定义角色能力', '其他能力'];
+    let group = groups.find(item => item.label === meta[2]);
+    if (!group) { group = { label: meta[2], items: [] }; groups.push(group); }
+    group.items.push({ key: capability, label: meta[0], description: meta[1] });
+  }
+  return groups;
+});
+
+function userName(id) {
+  return roleData.value?.users.find(user => user.id === id)?.name || id || '系统';
+}
+function flagTarget(flag) {
+  if (flag.scope === 'global') return '全部项目与用户';
+  if (flag.scope === 'user') {
+    const user = featureData.value?.users.find(item => item.id === flag.target_key);
+    return `${user?.name || flag.target_key} · ${flag.target_key}`;
+  }
+  return flag.target_key;
+}
+watch(scope, () => { targetKey.value = ''; featureUserDirty.value = false; });
+watch(userId, id => {
+  selectedRoles.value = systemUserRoles.value.filter(item => item.user_id === id).map(item => item.role_key);
+});
+watch(tab, () => { error.value = ''; notice.value = ''; });
+
+async function load() {
+  loading.value = true; error.value = '';
+  try {
+    if (canFeatures.value) featureData.value = await api.adminFeatures();
+    if (canRoles.value) {
+      roleData.value = await api.adminRoles();
+      selectRole(roleKey.value);
+    }
+  } catch (e) { error.value = e.message; }
+  finally { loading.value = false; }
+}
+onMounted(load);
+
+async function syncUsers() {
+  saving.value = true; error.value = ''; notice.value = '';
+  try {
+    await api.syncUsers();
+    roleData.value = await api.adminRoles();
+    if (canFeatures.value) featureData.value = await api.adminFeatures();
+    notice.value = '平台用户资料已同步。';
+  } catch (e) { error.value = e.message; }
+  finally { saving.value = false; }
+}
+
+function flagValue(key) {
+  const flag = featureData.value?.flags?.find(item => item.key === key && item.scope === scope.value && item.target_key === (scope.value === 'global' ? '' : targetKey.value.trim()));
+  if (flag) return !!flag.enabled;
+  return featureData.value?.defaults?.[key];
+}
+
+async function saveFeature() {
+  if (!featureTargetReady.value) { error.value = scope.value === 'project' ? '请输入项目编码' : '请确认选择平台用户'; return; }
+  saving.value = true; error.value = ''; notice.value = '';
+  try {
+    await api.updateFeature(featureKey.value, { scope: scope.value, targetKey: targetKey.value.trim(), enabled: enabled.value });
+    featureData.value = await api.adminFeatures();
+    notice.value = '功能策略已保存并生效。';
+  } catch (e) { error.value = e.message; }
+  finally { saving.value = false; }
+}
+
+function selectRole(key) {
+  roleKey.value = key;
+  roleCapabilities.value = roleData.value?.permissions
+    ?.filter(item => item.role_key === key && !item.project_code)
+    .map(item => item.capability) || [];
+}
+
+async function saveRolePermissions() {
+  saving.value = true; error.value = ''; notice.value = '';
+  try {
+    await api.updateRolePermissions(roleKey.value, roleCapabilities.value);
+    roleData.value = await api.adminRoles();
+    notice.value = `「${selectedRole.value?.name || roleKey.value}」的角色能力已保存。`;
+  } catch (e) { error.value = e.message; }
+  finally { saving.value = false; }
+}
+
+async function saveUserRoles() {
+  if (!userId.value.trim() || roleUserDirty.value) { error.value = '请选择并确认平台用户'; return; }
+  saving.value = true; error.value = ''; notice.value = '';
+  try {
+    await api.updateUserRoles(userId.value.trim(), selectedRoles.value);
+    roleData.value = await api.adminRoles();
+    emit('changed');
+    notice.value = `「${selectedUser.value?.name || userId.value}」的系统角色已保存。`;
+  } catch (e) { error.value = e.message; }
+  finally { saving.value = false; }
+}
+
+function toggleRoleCapability(capability, checked) {
+  roleCapabilities.value = checked
+    ? [...new Set([...roleCapabilities.value, capability])]
+    : roleCapabilities.value.filter(item => item !== capability);
+}
+</script>
+
+<template>
+  <div class="admin-page">
+    <header class="workspace-hero admin-hero">
+      <div>
+        <div class="eyebrow">ACCESS & CAPABILITY</div>
+        <h1>角色与功能</h1>
+        <p class="hero-description">统一管理平台用户、业务角色和功能开放策略。权限由本系统维护，所有变更仍会经过后端接口校验。</p>
+      </div>
+      <div class="admin-priority">
+        <span>策略优先级</span>
+        <strong>用户覆盖 → 项目覆盖 → 全局默认</strong>
+      </div>
+    </header>
+
+    <nav class="admin-view-tabs" aria-label="角色与功能管理">
+      <button v-if="canFeatures" :class="['admin-view-tab', { active: tab === 'features' }]" @click="tab = 'features'">
+        <strong>功能开关</strong>
+        <span>配置全局、项目和用户级开放策略</span>
+      </button>
+      <button v-if="canRoles" :class="['admin-view-tab', { active: tab === 'roles' }]" @click="tab = 'roles'">
+        <strong>业务角色</strong>
+        <span>分配系统角色并维护角色能力</span>
+      </button>
+    </nav>
+
+    <div v-if="error" class="inline-error admin-message">{{ error }}</div>
+    <div v-if="notice" class="inline-success admin-message">{{ notice }}</div>
+    <div v-if="loading" class="state-box">正在加载权限配置…</div>
+    <div v-else-if="(tab === 'features' && !featureData) || (tab === 'roles' && !roleData)" class="state-box">
+      页面数据尚未加载。
+      <button class="btn" @click="load">重新加载</button>
+    </div>
+
+    <template v-else-if="tab === 'features' && featureData">
+      <section class="stats-grid admin-stats">
+        <div class="stat-card">
+          <div class="stat-label">可管理功能</div>
+          <div class="stat-value">{{ Object.keys(featureData.defaults).length }}</div>
+          <div class="stat-note">当前账号可配置的功能项</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">默认开放</div>
+          <div class="stat-value">{{ Object.values(featureData.defaults).filter(Boolean).length }}</div>
+          <div class="stat-note">未被覆盖时默认开放</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">策略覆盖</div>
+          <div class="stat-value">{{ featureData.flags.length }}</div>
+          <div class="stat-note">全局、项目与用户级配置</div>
+        </div>
+      </section>
+
+      <div class="feature-workspace">
+        <section class="panel policy-editor">
+          <div class="panel-head">
+            <div>
+              <div class="section-eyebrow">POLICY EDITOR</div>
+              <h2>配置功能策略</h2>
+              <p class="muted">选择功能、生效范围和开放状态后保存。</p>
+            </div>
+          </div>
+
+          <div class="policy-section">
+            <h3>1. 选择功能</h3>
+            <label class="admin-field">
+              <span>功能名称</span>
+              <select v-model="featureKey">
+                <option v-for="(_, key) in featureData.defaults" :key="key" :value="key">{{ featureData.labels[key] || key }}</option>
+              </select>
+            </label>
+            <div class="selected-key code">{{ featureKey }}</div>
+          </div>
+
+          <div class="policy-section">
+            <h3>2. 设置生效范围</h3>
+            <div class="scope-options">
+              <label v-for="value in ['global', 'project', 'user']" :key="value" :class="['scope-option', { active: scope === value }]">
+                <input v-model="scope" type="radio" name="feature-scope" :value="value" />
+                <span><strong>{{ scopeLabels[value] }}</strong><small>{{ scopeDescriptions[value] }}</small></span>
+              </label>
+            </div>
+            <label v-if="scope === 'project'" class="admin-field target-field">
+              <span>项目编码</span>
+              <input v-model="targetKey" placeholder="例如：DEMO-001" autocomplete="off" />
+            </label>
+            <div v-if="scope === 'user'" class="admin-field target-field">
+              <label>平台用户</label>
+              <UserSelect v-model="targetKey" :users="featureData.users" @dirty="featureUserDirty = $event" />
+            </div>
+          </div>
+
+          <div class="policy-section">
+            <h3>3. 设置开放状态</h3>
+            <div class="status-options">
+              <label :class="['status-option', 'is-open', { active: enabled }]">
+                <input v-model="enabled" type="radio" name="feature-status" :value="true" />
+                <span><strong>开放</strong><small>允许符合权限的用户使用</small></span>
+              </label>
+              <label :class="['status-option', 'is-closed', { active: !enabled }]">
+                <input v-model="enabled" type="radio" name="feature-status" :value="false" />
+                <span><strong>关闭</strong><small>在指定范围内停用此功能</small></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="policy-summary">
+            <span>当前生效值</span>
+            <strong :class="flagValue(featureKey) ? 'text-success' : 'text-danger'">{{ flagValue(featureKey) ? '开放' : '关闭' }}</strong>
+            <small>{{ scopeLabels[scope] }}{{ scope !== 'global' && targetKey ? ` · ${targetKey}` : '' }}</small>
+          </div>
+          <button class="btn btn-primary policy-save" :disabled="saving || !featureTargetReady" @click="saveFeature">
+            {{ saving ? '正在保存…' : '保存功能策略' }}
+          </button>
+        </section>
+
+        <section class="panel override-panel">
+          <div class="panel-head">
+            <div>
+              <div class="section-eyebrow">POLICY OVERRIDES</div>
+              <h2>已配置覆盖</h2>
+              <p class="muted">查看所有非默认策略及其适用范围。</p>
+            </div>
+            <span class="count-badge">{{ featureData.flags.length }} 条</span>
+          </div>
+          <div class="priority-note"><strong>生效顺序</strong><span>用户级优先，其次项目级，最后使用全局默认值。</span></div>
+          <div v-if="!featureData.flags.length" class="empty-inline override-empty">暂无策略覆盖，所有功能均使用系统默认值。</div>
+          <div v-else class="override-list">
+            <article v-for="flag in featureData.flags" :key="`${flag.key}-${flag.scope}-${flag.target_key}`" class="override-item">
+              <div class="override-top">
+                <strong>{{ featureData.labels[flag.key] || flag.key }}</strong>
+                <span :class="flag.enabled ? 'tag tag-green' : 'tag tag-danger'">{{ flag.enabled ? '开放' : '关闭' }}</span>
+              </div>
+              <div class="override-key code">{{ flag.key }}</div>
+              <div class="override-target">
+                <span class="tag tag-blue">{{ scopeLabels[flag.scope] || flag.scope }}</span>
+                <span>{{ flagTarget(flag) }}</span>
+              </div>
+            </article>
+          </div>
+        </section>
+      </div>
+    </template>
+
+    <template v-else-if="tab === 'roles' && roleData">
+      <section class="stats-grid admin-stats">
+        <div class="stat-card">
+          <div class="stat-label">业务角色</div>
+          <div class="stat-value">{{ roleData.roles.length }}</div>
+          <div class="stat-note">{{ systemRoles.length }} 个系统角色 · {{ roleData.roles.length - systemRoles.length }} 个项目角色</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">已授权用户</div>
+          <div class="stat-value">{{ boundUserCount }}</div>
+          <div class="stat-note">至少绑定一个系统角色</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">平台用户</div>
+          <div class="stat-value">{{ roleData.users.length }}</div>
+          <div class="stat-note">可用于角色分配的活跃用户</div>
+        </div>
+      </section>
+
+      <div class="role-top-grid">
+        <section class="panel assignment-panel">
+          <div class="panel-head">
+            <div>
+              <div class="section-eyebrow">USER ASSIGNMENT</div>
+              <h2>分配系统角色</h2>
+              <p class="muted">选择用户后自动带出当前绑定。</p>
+            </div>
+            <button class="btn btn-secondary btn-mini" :disabled="saving" @click="syncUsers">{{ saving ? '处理中…' : '同步平台用户' }}</button>
+          </div>
+          <div class="admin-field">
+            <label>平台用户</label>
+            <UserSelect v-model="userId" :users="roleData.users" @dirty="roleUserDirty = $event" />
+          </div>
+          <div v-if="selectedUser" class="selected-user-card">
+            <div class="selected-user-avatar">{{ selectedUser.name.slice(0, 1) }}</div>
+            <div><strong>{{ selectedUser.name }}</strong><span>{{ selectedUser.accountName || selectedUser.id }}{{ selectedUser.title ? ` · ${selectedUser.title}` : '' }}</span></div>
+          </div>
+          <div v-else class="selection-hint">请先从平台用户中选择需要授权的人员。</div>
+
+          <div class="role-choice-list">
+            <label v-for="role in systemRoles" :key="role.key" :class="['role-choice', { active: selectedRoles.includes(role.key) }]">
+              <input v-model="selectedRoles" type="checkbox" :value="role.key" />
+              <span><strong>{{ role.name }}</strong><small>{{ role.description }}</small><span class="code">{{ role.key }}</span></span>
+            </label>
+          </div>
+          <div class="panel-action-footer">
+            <span class="muted">已选择 {{ selectedRoles.length }} 个系统角色</span>
+            <button class="btn btn-primary" :disabled="saving || !userId || roleUserDirty" @click="saveUserRoles">{{ saving ? '正在保存…' : '保存用户角色' }}</button>
+          </div>
+        </section>
+
+        <section class="panel bindings-panel">
+          <div class="panel-head">
+            <div>
+              <div class="section-eyebrow">ROLE BINDINGS</div>
+              <h2>当前系统角色绑定</h2>
+              <p class="muted">已生效的用户角色及授权来源。</p>
+            </div>
+            <span class="count-badge">{{ systemUserRoles.length }} 条</span>
+          </div>
+          <div v-if="!systemUserRoles.length" class="empty-inline">暂无系统角色绑定。</div>
+          <div v-else class="binding-list">
+            <article v-for="item in systemUserRoles" :key="`${item.user_id}-${item.role_key}`" class="binding-item">
+              <div class="binding-user"><strong>{{ userName(item.user_id) }}</strong><span class="code">{{ item.user_id }}</span></div>
+              <div class="binding-role"><span class="tag tag-blue">{{ roleData.roles.find(role => role.key === item.role_key)?.name || item.role_key }}</span><span class="code">{{ item.role_key }}</span></div>
+              <div class="binding-source">由 {{ userName(item.granted_by) }} 授权</div>
+            </article>
+          </div>
+        </section>
+      </div>
+
+      <section class="panel role-capability-panel">
+        <div class="panel-head">
+          <div>
+            <div class="section-eyebrow">ROLE CAPABILITIES</div>
+            <h2>角色能力配置</h2>
+            <p class="muted">先选择角色，再勾选该角色可执行的业务能力。</p>
+          </div>
+          <span class="count-badge">{{ roleCapabilities.length }} / {{ roleData.allowedCapabilities.length }} 项已选</span>
+        </div>
+        <div class="role-capability-layout">
+          <aside class="role-selector" aria-label="选择业务角色">
+            <button v-for="role in roleData.roles" :key="role.key" :class="['role-selector-item', { active: roleKey === role.key }]" @click="selectRole(role.key)">
+              <span><strong>{{ role.name }}</strong><small>{{ role.scope === 'system' ? '系统角色' : '项目角色' }}</small></span>
+              <span class="code">{{ role.key }}</span>
+            </button>
+          </aside>
+          <div class="capability-editor">
+            <div class="selected-role-summary">
+              <div><h3>{{ selectedRole?.name }}</h3><p>{{ selectedRole?.description }}</p></div>
+              <span :class="selectedRole?.scope === 'system' ? 'tag tag-blue' : 'tag'">{{ selectedRole?.scope === 'system' ? '系统角色' : '项目角色' }}</span>
+            </div>
+            <div v-for="group in capabilityGroups" :key="group.label" class="capability-group">
+              <h3>{{ group.label }}</h3>
+              <div class="capability-grid">
+                <label v-for="capability in group.items" :key="capability.key" :class="['capability-option', { active: roleCapabilities.includes(capability.key) }]">
+                  <input type="checkbox" :checked="roleCapabilities.includes(capability.key)" @change="toggleRoleCapability(capability.key, $event.target.checked)" />
+                  <span><strong>{{ capability.label }}</strong><small>{{ capability.description }}</small><span class="code">{{ capability.key }}</span></span>
+                </label>
+              </div>
+            </div>
+            <div class="panel-action-footer">
+              <span class="muted">修改将应用于所有拥有此角色的用户</span>
+              <button class="btn btn-primary" :disabled="saving" @click="saveRolePermissions">{{ saving ? '正在保存…' : '保存角色能力' }}</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </template>
+  </div>
+</template>
+
+<style scoped>
+.admin-page { min-width: 0; }
+.admin-hero { align-items: center; padding: 26px 28px; border: 1px solid #dfe6f3; border-radius: 18px; background: linear-gradient(135deg, #fff 0%, #f3f6ff 100%); }
+.admin-priority { display: flex; flex: 0 0 auto; flex-direction: column; gap: 4px; padding: 13px 16px; border-left: 3px solid #7c9ef2; border-radius: 4px 10px 10px 4px; background: rgba(255,255,255,.8); }
+.admin-priority span { color: var(--muted); font-size: 11px; }
+.admin-priority strong { color: #38547e; font-size: 12px; }
+.admin-view-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 20px; }
+.admin-view-tab { display: flex; flex-direction: column; gap: 3px; padding: 15px 18px; border: 1px solid var(--line); border-radius: 13px; background: #fff; color: var(--ink); text-align: left; cursor: pointer; transition: border-color .15s, background .15s, box-shadow .15s; }
+.admin-view-tab strong { font-size: 14px; }
+.admin-view-tab span { color: var(--muted); font-size: 12px; }
+.admin-view-tab:hover { border-color: #b9c9ef; }
+.admin-view-tab.active { border-color: #9db5ef; background: var(--primary-soft); box-shadow: inset 3px 0 0 var(--primary); }
+.admin-view-tab.active strong { color: var(--primary); }
+.admin-view-tab:focus-visible, .role-selector-item:focus-visible { outline: 3px solid rgba(53,99,233,.16); outline-offset: 1px; }
+.admin-message { margin-bottom: 16px; }
+.inline-success { padding: 10px 13px; border: 1px solid #bde5d4; border-radius: 10px; background: #effaf5; color: #187457; font-size: 13px; }
+.admin-stats { margin-bottom: 20px; }
+.section-eyebrow { margin-bottom: 5px; color: #8291aa; font-size: 10px; font-weight: 750; letter-spacing: .12em; }
+.feature-workspace { display: grid; grid-template-columns: minmax(340px, 400px) minmax(0, 1fr); gap: 20px; align-items: start; }
+.policy-section { padding: 17px 0; border-top: 1px solid #edf1f6; }
+.policy-section h3 { margin-bottom: 12px; color: #42536d; font-size: 12px; font-weight: 700; }
+.admin-field { display: block; color: #65748c; font-size: 12px; }
+.admin-field > span, .admin-field > label { display: block; margin-bottom: 6px; }
+.admin-field > input, .admin-field > select { width: 100%; min-height: 40px; padding: 8px 11px; border: 1px solid #dce3ed; border-radius: 9px; background: #fff; color: var(--ink); }
+.selected-key { overflow-wrap: anywhere; margin-top: 7px; padding: 7px 9px; border-radius: 7px; background: #f5f7fa; }
+.scope-options { display: flex; flex-direction: column; gap: 7px; }
+.scope-option, .status-option, .role-choice, .capability-option { display: flex; align-items: flex-start; gap: 10px; border: 1px solid #e1e7f0; border-radius: 10px; background: #fff; cursor: pointer; transition: border-color .15s, background .15s; }
+.scope-option { padding: 10px 11px; }
+.scope-option:hover, .status-option:hover, .role-choice:hover, .capability-option:hover { border-color: #b9c9ef; }
+.scope-option.active, .status-option.active, .role-choice.active, .capability-option.active { border-color: #a9bdef; background: #f5f8ff; }
+.scope-option input, .status-option input, .role-choice input, .capability-option input { width: 16px; height: 16px; flex: 0 0 16px; margin: 3px 0 0; accent-color: var(--primary); }
+.scope-option span, .status-option span, .role-choice > span, .capability-option > span { display: flex; min-width: 0; flex-direction: column; }
+.scope-option strong, .status-option strong, .role-choice strong, .capability-option strong { color: #33445f; font-size: 12px; }
+.scope-option small, .status-option small, .role-choice small, .capability-option small { margin-top: 1px; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.target-field { margin-top: 12px; }
+.status-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.status-option { padding: 11px; }
+.status-option.is-open.active { border-color: #9dd6bf; background: #f0faf5; }
+.status-option.is-closed.active { border-color: #edb9b9; background: #fff5f5; }
+.policy-summary { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; margin: 2px 0 14px; padding: 12px; border-radius: 10px; background: #f5f7fb; }
+.policy-summary > span { color: #5d6d85; font-size: 12px; }
+.policy-summary small { grid-column: 1 / -1; overflow: hidden; color: var(--muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.text-success { color: var(--success); }
+.text-danger { color: var(--danger); }
+.policy-save { width: 100%; }
+.priority-note { display: flex; flex-direction: column; gap: 2px; margin-bottom: 16px; padding: 11px 13px; border-radius: 10px; background: var(--primary-soft); color: #52688e; font-size: 11px; }
+.priority-note strong { color: #3e5d99; font-size: 12px; }
+.override-list { display: flex; flex-direction: column; gap: 9px; }
+.override-item { padding: 13px 14px; border: 1px solid #e6ebf3; border-radius: 11px; background: #fafbfc; }
+.override-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.override-top strong { color: #34455f; font-size: 13px; }
+.override-key { overflow-wrap: anywhere; margin: 4px 0 10px; }
+.override-target { display: flex; align-items: center; gap: 8px; min-width: 0; color: #5f6f87; font-size: 12px; }
+.override-target > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tag-danger { background: #fff0f0; color: #c34343; }
+.override-empty { margin-top: 12px; }
+.role-top-grid { display: grid; grid-template-columns: minmax(340px, 400px) minmax(0, 1fr); gap: 20px; align-items: start; }
+:deep(.user-select) { margin-top: 0; }
+:deep(.user-select-search), :deep(.user-select select) { min-height: 40px; padding: 8px 11px; border-color: #dce3ed; border-radius: 9px; }
+:deep(.user-select-search) { margin-bottom: 7px; }
+.selected-user-card { display: flex; align-items: center; gap: 10px; margin-top: 12px; padding: 11px; border: 1px solid #dbe5f8; border-radius: 10px; background: #f6f9ff; }
+.selected-user-avatar { width: 34px; height: 34px; display: grid; flex: 0 0 34px; place-items: center; border-radius: 10px; background: #e2ebff; color: var(--primary); font-weight: 750; }
+.selected-user-card > div:last-child { display: flex; min-width: 0; flex-direction: column; }
+.selected-user-card strong { color: #334b75; font-size: 13px; }
+.selected-user-card span { overflow: hidden; color: var(--muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.selection-hint { margin-top: 12px; padding: 10px 11px; border-radius: 9px; background: #f6f8fb; color: var(--muted); font-size: 11px; }
+.role-choice-list { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
+.role-choice { padding: 11px; }
+.role-choice .code, .capability-option .code { margin-top: 4px; font-size: 10px; }
+.panel-action-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 17px; padding-top: 15px; border-top: 1px solid #edf1f6; }
+.binding-list { max-height: 430px; overflow: auto; padding-right: 3px; }
+.binding-item { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(120px, 1fr) auto; align-items: center; gap: 12px; padding: 13px 2px; border-top: 1px solid #edf1f6; }
+.binding-item:first-child { border-top: 0; }
+.binding-user, .binding-role { display: flex; min-width: 0; flex-direction: column; align-items: flex-start; gap: 3px; }
+.binding-user strong { color: #34455f; font-size: 13px; }
+.binding-user .code { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.binding-source { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.role-capability-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 22px; }
+.role-selector { display: flex; flex-direction: column; gap: 5px; padding: 7px; border: 1px solid #e7ecf3; border-radius: 12px; background: #f7f9fc; }
+.role-selector-item { display: flex; flex-direction: column; gap: 4px; width: 100%; padding: 10px 11px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: #4b5c75; text-align: left; cursor: pointer; }
+.role-selector-item:hover { background: #fff; }
+.role-selector-item.active { border-color: #cfdbfa; background: #fff; box-shadow: 0 3px 10px rgba(31,52,94,.05); }
+.role-selector-item.active strong, .role-selector-item.active > .code { color: var(--primary); }
+.role-selector-item > span:first-child { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.role-selector-item strong { font-size: 12px; }
+.role-selector-item small { color: var(--muted); font-size: 10px; }
+.role-selector-item > .code { font-size: 10px; }
+.capability-editor { min-width: 0; }
+.selected-role-summary { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin-bottom: 20px; padding: 13px 15px; border-radius: 11px; background: #f5f8ff; }
+.selected-role-summary h3 { color: #334b75; }
+.selected-role-summary p { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
+.capability-group { margin-top: 18px; }
+.capability-group > h3 { margin-bottom: 9px; color: #60708a; font-size: 12px; }
+.capability-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.capability-option { padding: 11px 12px; }
+@media (max-width: 1050px) {
+  .feature-workspace, .role-top-grid { grid-template-columns: 1fr; }
+  .role-capability-layout { grid-template-columns: 190px minmax(0, 1fr); }
+  .binding-list { max-height: none; }
+}
+@media (max-width: 720px) {
+  .admin-hero { align-items: flex-start; padding: 20px; }
+  .admin-priority { width: 100%; }
+  .admin-view-tab { padding: 12px; }
+  .admin-view-tab span { font-size: 11px; }
+  .role-capability-layout { grid-template-columns: 1fr; }
+  .role-selector { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .capability-editor { padding-top: 2px; }
+  .capability-grid { grid-template-columns: 1fr; }
+  .panel-action-footer { align-items: stretch; flex-direction: column; }
+  .panel-action-footer .btn { width: 100%; }
+  .binding-item { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .binding-source { grid-column: 1 / -1; }
+}
+@media (max-width: 480px) {
+  .admin-view-tabs { gap: 8px; }
+  .admin-view-tab span { display: none; }
+  .status-options, .role-selector { grid-template-columns: 1fr; }
+  .selected-role-summary { flex-direction: column; }
+}
+</style>

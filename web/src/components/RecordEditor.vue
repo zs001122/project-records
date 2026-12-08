@@ -1,0 +1,161 @@
+<script setup>
+import { ref, watch, onBeforeUnmount } from 'vue';
+import { api } from '../api.js';
+
+const props = defineProps({ projectCode: String, section: String, initial: Object });
+const emit = defineEmits(['saved', 'cancel']);
+
+const text = ref(props.initial?.content || '');
+const images = ref([...(props.initial?.images || [])]);
+const pending = ref({});
+const mode = ref('edit');
+const uploading = ref(false);
+const saving = ref(false);
+const saved = ref(false);
+const error = ref('');
+
+watch(() => props.initial, (v) => {
+  text.value = v?.content || '';
+  images.value = [...(v?.images || [])];
+  pending.value = {};
+  saved.value = false;
+});
+
+async function uploadFile(file) {
+  const dataUrl = await new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(fr.result);
+    fr.onerror = reject;
+    fr.readAsDataURL(file);
+  });
+  const result = await api.uploadImage(dataUrl);
+  images.value.push(result.path);
+  pending.value[result.path] = result.token;
+}
+
+async function onPaste(e) {
+  const items = [...(e.clipboardData?.items || [])].filter(i => i.type.startsWith('image/'));
+  if (!items.length) return;
+  e.preventDefault();
+  uploading.value = true; error.value = '';
+  try {
+    for (const item of items) {
+      if (images.value.length >= 9) { error.value = '单条记录最多 9 张图片'; break; }
+      const file = item.getAsFile();
+      if (file) await uploadFile(file);
+    }
+  } catch (err) { error.value = `图片上传失败：${err.message}`; }
+  finally { uploading.value = false; }
+}
+
+async function readClipboard() {
+  if (!navigator.clipboard?.read) { error.value = '当前客户端不支持直接读取剪贴板，请长按输入框粘贴'; return; }
+  uploading.value = true; error.value = '';
+  try {
+    const items = await navigator.clipboard.read();
+    for (const item of items) {
+      const type = item.types.find(t => t.startsWith('image/'));
+      if (!type) continue;
+      if (images.value.length >= 9) { error.value = '单条记录最多 9 张图片'; break; }
+      await uploadFile(await item.getType(type));
+    }
+  } catch (err) { error.value = `读取剪贴板失败：${err.message}`; }
+  finally { uploading.value = false; }
+}
+
+async function removeImage(path) {
+  const token = pending.value[path];
+  images.value = images.value.filter(p => p !== path);
+  if (!token) return;
+  delete pending.value[path];
+  try { await api.deleteImage(token); }
+  catch (err) { error.value = `移除图片失败：${err.message}`; }
+}
+
+async function cleanupPending() {
+  const tokens = Object.values(pending.value);
+  pending.value = {};
+  for (const token of tokens) {
+    try { await api.deleteImage(token); } catch { /* 回收任务会兜底清理 */ }
+  }
+}
+
+async function cancel() {
+  await cleanupPending();
+  emit('cancel');
+}
+
+onBeforeUnmount(() => {
+  if (!saved.value) cleanupPending();
+});
+
+async function save() {
+  if (!text.value.trim() && !images.value.length) { error.value = '请填写文字或粘贴至少一张截图'; return; }
+  saving.value = true; error.value = '';
+  try {
+    const body = { projectCode: props.projectCode, section: props.section, content: text.value, images: images.value };
+    if (props.initial?.id) await api.editRecord(props.initial.id, body);
+    else await api.addRecord(body);
+    saved.value = true;
+    pending.value = {};
+    emit('saved');
+  } catch (e) { error.value = e.message; }
+  finally { saving.value = false; }
+}
+</script>
+
+<template>
+  <div class="record-editor">
+    <div class="editor-toolbar">
+      <div class="editor-tabs">
+        <button :class="['tab', { active: mode === 'edit' }]" @click="mode = 'edit'">编辑内容</button>
+        <button :class="['tab', { active: mode === 'preview' }]" @click="mode = 'preview'">预览效果</button>
+      </div>
+      <span>{{ text.length }} / 20000</span>
+    </div>
+
+    <div v-if="mode === 'edit'" class="editor-body">
+      <textarea
+        v-model="text"
+        class="editor-textarea"
+        rows="6"
+        maxlength="20000"
+        placeholder="记录产品方案、接口约束、依赖项、边界条件或当前风险…"
+        @paste="onPaste"
+      ></textarea>
+      <div class="paste-zone" tabindex="0" @paste="onPaste">
+        <template v-if="uploading">图片上传中…</template>
+        <template v-else>
+          <strong>粘贴产品截图</strong>
+          <span>点击此框后粘贴，不提供附件上传；最多 9 张</span>
+        </template>
+      </div>
+      <button class="btn btn-mini clipboard-btn" type="button" :disabled="uploading" @click="readClipboard">从剪贴板读取图片</button>
+      <div v-if="images.length" class="thumbs">
+        <div v-for="img in images" :key="img" class="thumb-item">
+          <img :src="img" alt="截图" />
+          <button class="thumb-remove" @click="removeImage(img)" title="移除图片">×</button>
+        </div>
+      </div>
+    </div>
+
+    <div v-else class="preview-body">
+      <div class="preview-text">{{ text || '（无文字）' }}</div>
+      <div class="thumbs" v-if="images.length">
+        <a v-for="img in images" :key="img" :href="img" target="_blank"><img :src="img" alt="截图" /></a>
+      </div>
+      <div v-if="!images.length" class="muted">（无图片）</div>
+    </div>
+
+    <div v-if="error" class="inline-error">{{ error }}</div>
+    <div class="editor-actions">
+      <span class="muted">{{ images.length ? `已添加 ${images.length} 张截图` : '文字和图片至少填写一项' }}</span>
+      <button class="btn btn-ghost" @click="cancel">取消</button>
+      <button class="btn btn-primary" :disabled="saving || uploading" @click="save">{{ saving ? '保存中…' : '保存提交' }}</button>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.clipboard-btn { margin-top: 8px; }
+</style>

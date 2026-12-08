@@ -1,0 +1,220 @@
+# 改动记录
+
+## 2026-12-03 独立角色菜单与项目看板
+
+- 将「角色与功能」从项目列表移至左侧独立菜单，仅具备项目管理或功能管理权限的用户可见；项目列表只保留项目管理和项目入口。
+- 新增「项目看板」：展示项目数、活跃项目、产品特征、风险报告和参与人员统计，以及板块分布、近 7 日提交趋势、负责人覆盖、项目活跃情况和最新动态。
+- 看板项目和动态可直接跳转到对应项目；支持手动刷新和移动端布局。
+- 新增 `GET /api/dashboard`，按当前用户的项目访问、本人/全部记录和报告查看权限裁剪统计数据，不返回无权查看的记录内容或报告数量。
+- 验证：`npm run build` 通过，IDE lints 无错误；隔离冒烟测试通过未登录、管理员、项目经理、板块负责人和无关人员五种场景。
+- 运行服务已加载新路由；未登录请求 `/api/dashboard` 返回 401，首页返回 200。真实浏览器视觉验收仍未执行。
+
+## 2026-12-03 企业工作台 UI 重设计
+
+- 整体改为左侧品牌导航 + 顶部用户区 + 内容工作区，桌面端和移动端分别布局。
+- 项目列表增加可见项目、可填写项目、管理视角统计卡片；项目卡片重排负责人、权限标签和进入操作。
+- 项目详情增加独立头部，统一分段 tabs、板块筛选、记录卡片、时间轴和报告阅读区样式。
+- 记录编辑器增加字数提示、编辑/预览工具栏、截图粘贴区和图片计数。
+- 报告历史列表补充生成方式；角色管理、项目表单、按钮、标签、空态、错误态统一设计规范。
+- 负责人来源文案改为「平台已同步用户」。
+- 新增移动端适配、触控尺寸、焦点态和减少动画支持。
+- 验证：`npm run build` 通过，IDE lints 无错误。当前环境没有可用浏览器，未执行截图式视觉验收。
+
+## 2026-12-03 本地用户主数据、Casdoor 字段同步与研发中心过滤
+
+### 身份与用户主数据
+
+- 新增 `local_users` 表：项目记录平台开始维护自己的用户主数据；Casdoor 只负责认证，并提供稳定的 `casdoor_sub` 绑定键。
+- SSO 回调按 `sub` 查找或创建本地用户；会话只保存平台本地 `user_id`，不再直接保存 Casdoor `sub`。
+- 一次性迁移历史身份键：把 `user_roles`、`project_grants`、`projects.owners`、`records.author_id`、`reports.creator_id`、`audit_logs.actor_id`、`image_assets.uploader_id`、`idempotency_keys.user_id`、`feature_flags` 中原先的 Casdoor sub / 账号名 / 中文姓名映射为本地 `user_id`；映射写入 `meta.local_users_migrated_v1`。
+- 旧格式会话全部失效；`silentSignin=1` 时先清除本服务旧会话，再重新走 Casdoor，避免本地旧 Cookie 串号。
+- `ALLOW_MOCK_LOGIN=false` 时彻底禁止 `?userid=` 覆盖身份；Mock 身份也改为匹配本地用户，不再匹配 Casdoor 姓名。
+
+### Casdoor 字段同步
+
+- `local_users` 新增 `title`、`department`，分别对应 Casdoor 用户的 `title`、`affiliation`。
+- 新增 `POST /api/users/sync`：管理员强制从 Casdoor 全量同步用户资料，写审计 `users.sync`。
+- 启动时自动同步一次；用户 SSO 登录时按 `sub` 同步本人的姓名、账号、职务、部门。
+- 新增 `LOCAL_USER_SYNC_DEPARTMENT_FILTER`：只同步部门路径中含 `研发中心` 的用户；其他用户置为 `inactive`（不删除，保留历史数据），平台 `sys_admin` 豁免以免管理员被锁在外面。
+- 已按《董事长通讯录.xlsx》更新 587 个已存在 Casdoor 账号的职务和部门；21 个不存在的账号按约定跳过。
+
+### 前端与管理
+
+- 角色分配、用户级功能开关的用户选择改为可搜索选择器：支持姓名、账号、职务、部门搜索；下拉项显示「姓名（账号）· 职务 · 部门」。
+- 管理后台“分配系统角色”区域新增“从 Casdoor 同步用户”按钮。
+- `/api/users`、`/api/admin/roles`、`/api/admin/features` 返回平台本地用户列表。
+
+### 验证
+
+- `npm run build` 通过；`/api/auth/config` 与首页均返回 200。
+- 同步后平台用户：`active=129`、`inactive=471`；吴树锌（管理员豁免）与任继光（研发中心）均为 active。
+- 抽查职务/部门同步：吴树锌 `Ai应用工程师 / 视声智能/董事长/总裁/副总裁/总经办/信息技术部`；任继光 `KNX首席技术官 / 视声智能/董事长/总裁/研发中心;视声智能/董事长/总裁/产品设计运营中心`。
+
+## 2026-12-03 本地业务角色、功能开放与权限闭环
+
+### 身份与权限
+
+- Casdoor 继续负责登录、用户身份和员工名单；业务权限改由本系统本地角色决定。
+- 新增 `roles`、`user_roles`、`role_permissions`、`project_grants`、`feature_flags`、`audit_logs`、`image_assets`、`idempotency_keys` 表。
+- 新增 `server/permissions.js`：合并系统级业务角色、项目 `owners`、项目显式授权和作者本人权限。
+- 新增 `server/features.js`：支持全局、项目、用户三级功能开关，用户级覆盖项目级，项目级覆盖全局默认。
+- `isAdmin` 由本地 `sys_admin` 角色计算，不再直接取 Casdoor 角色。
+- 支持 `BOOTSTRAP_ADMINS` 初始化管理员；未配置时，首个带 `CASDOOR_ADMIN_ROLE` 的登录用户会一次性映射为本地 `sys_admin`，之后 Casdoor 角色不再参与运行时授权。
+- 新增角色、用户角色、功能开关、项目显式授权管理接口；关键变更写入 `audit_logs`。
+- 修复任意请求 body/query 里的 `code` 被当作 OAuth code 的问题；现在只有 Casdoor 回调路径的 query `code` 会触发登录交换。
+- 兼容内网防火墙拦截 `PUT/DELETE`：前端自动改用 `POST + ?_method=PUT|DELETE`，后端还原方法，业务路由保持不变。
+- `/api/context` 返回 `businessRoles`、全局 `features` 和每个项目的 `features`；`/api/features` 提供全局功能清单。
+
+### 记录与图片
+
+- 记录接口统一执行「身份 → 功能开关 → 项目 → 本地角色资格 → 资源归属」校验。
+- 项目经理/产品经理通过 `timeline:append` 可追加到任意板块；平台管理员不自动获得填写和报告生成权限。
+- 知识经验相关功能默认关闭。
+- 图片上传先登记为 `pending`，保存记录后绑定为 `bound`；取消编辑可主动释放，24 小时未绑定由定时任务回收。
+- 记录保存只能引用本人上传且待绑定的图片，或该记录原有图片；拦截引用他人图片和任意 `/uploads` 路径。
+- 图片增加文件头、大小、数量校验；编辑/删除记录时清理图片，仍被其他记录引用的文件不删除。
+- 新增记录和生成报告支持 `Idempotency-Key`，避免重复提交。
+
+### 报告
+
+- prompt 增加记录 ID；要求 AI 结论引用记录 ID，跨项目输入不再传作者姓名。
+- AI 接口支持超时配置 `AI_TIMEOUT_MS`（默认 30000）；失败回退规则报告并在正文和元数据中明确标注。
+- `reports` 增加 `model`、`prompt_version`、`input_record_count`、`input_project_count`、`status`、`error_message` 字段。
+- 本项目没有任何产品特征时，生成报告返回 409。
+- 新增 `GET /api/reports/:id` 单份报告接口。
+
+### 前端
+
+- 项目列表、项目详情、编辑器、时间轴、报告面板按本地角色和 `features` 渲染；功能关闭时隐藏入口或显示只读。
+- 新增 `AdminPanel.vue`：管理系统角色、角色能力和全局/项目/用户功能开关。
+- 编辑器跟踪 pending 图片，取消或关闭时清理；支持在客户端允许时直接读取剪贴板图片。
+- 负责人表单在员工名单加载失败时禁止保存并提供重试，避免误清空负责人。
+- 负责人选择支持回车/失焦确认唯一匹配项；只输入搜索词但未确认人员时显示提示并禁止保存。
+- 报告面板展示生成方式、模型和输入快照。
+- 登录交换统一由后端 Casdoor 回调完成，前端不再用业务接口提交 OAuth code。
+
+### 配置与验证
+
+- 推荐配置：`BOOTSTRAP_ADMINS=<casdoor_sub_1>,<casdoor_sub_2>`；生产保持 `ALLOW_MOCK_LOGIN=false`。
+- 修复 Mock 登录时前端未把页面 URL 的 `userid` 转发给 `/api/context`，导致无痕窗口仍跳 Casdoor 的问题。
+- Mock 登录支持用 Casdoor `sub`、账号名或显示名映射真实用户，并建立后续接口可用的会话，避免账号名与项目保存的 UUID 不一致。
+- `DATA_DIR` 可用于指定隔离数据目录，便于测试。
+- 验证通过：`npm run build`；使用 Node 22 运行 `tests/smoke.mjs`，覆盖本地角色、功能开关、权限矩阵、图片生命周期、记录 CRUD、报告和静态托管。
+- 测试命令：`NODE_BINARY=/home/gvs/.nvm/versions/node/v22.23.1/bin/node node tests/smoke.mjs`。
+- **未做**：未重启现网服务，未在真实企业微信/浏览器中逐项验收。
+
+## 2026-11-30 改用 Casdoor 的用户、角色和员工名单
+
+### 背景
+
+系统原来用内置的 12 个示例用户和 3 个示例项目做演示，登录身份通过 `.env` 里的映射表（`CASDOOR_USER_MAP`）对应到这些示例用户。这次改为：
+
+- 登录身份直接使用 Casdoor 的用户；
+- 管理员由 Casdoor 的角色决定；
+- 项目的各角色负责人从 Casdoor 的企业员工里选择；
+- 示例用户、示例项目和示例数据全部移除。
+
+### Casdoor 侧的改动
+
+| 项 | 内容 |
+|---|---|
+| 新建角色 | `corp-users/project-records-admin`，显示名称「项目管理员」 |
+| 角色成员 | `corp-users/WuShuXin` |
+
+以后要增加管理员，在 Casdoor 的角色页把成员加进这个角色即可，业务系统不用改，但**对方需要重新登录才生效**。
+
+### 业务系统的代码改动
+
+| 文件 | 改动 |
+|---|---|
+| `server/db.js` | 移除示例用户表 `USERS` 和示例项目 `MOCK_PROJECTS`；新增 `createProject`、`updateProject`、`normalizeOwners`、`validateProjectInput`；启动时一次性清空示例数据（见下） |
+| `server/auth.js` | 登录身份改为 Casdoor 的用户 ID、姓名和角色；移除映射表逻辑和对示例用户的依赖；新增 `fetchCasdoorRoles`、`hasAdminRole`、`listCasdoorUsers`；管理员可查看全部项目 |
+| `server/index.js` | 新增 `withAdmin` 校验和 3 个仅管理员可用的接口；`/api/context` 返回的项目带上 `owners` |
+| `web/src/api.js` | 移除 `demoUsers` 和 `switchUser`；新增 `users`、`createProject`、`updateProject` |
+| `web/src/App.vue` | 移除演示身份切换下拉框；管理员名字旁显示「管理员」；项目变更后刷新上下文 |
+| `web/src/views/ProjectList.vue` | 新增「新建项目」按钮和每张卡片的「设置负责人」；管理员可看到各角色负责人 |
+| `web/src/components/ProjectForm.vue` | 新增。项目表单：项目编号、项目名称、6 个角色的负责人 |
+| `web/src/components/UserSelect.vue` | 新增。可按姓名或账号搜索的员工选择框 |
+| `web/src/style.css` | 新增表单相关样式 |
+| `web/dist` | 重新构建 |
+
+### 配置改动（`.env`）
+
+| 变化 | 变量 | 说明 |
+|---|---|---|
+| 删除 | `CASDOOR_USER_MAP` | 不再需要映射表 |
+| 新增 | `CASDOOR_ORGANIZATION=corp-users` | 员工名单所在的 Casdoor 组织 |
+| 新增 | `CASDOOR_ADMIN_ROLE=project-records-admin` | 拥有这个 Casdoor 角色的人是管理员 |
+| 不变 | `CASDOOR_ID_CLAIM=sub` | 用户 ID 取自令牌的 `sub` |
+
+### 工作方式
+
+**登录身份**
+
+登录成功后，用户的 ID 取 Casdoor 令牌里的 `sub`，也就是 Casdoor 用户的唯一 ID；姓名取 Casdoor 的显示名称。绝大多数用户的 ID 是一串 36 位的随机码；最早的 3 个账号（`WuShuXin`、`YeBingJi`、`LiaoLiKe`）是老数据，ID 等于用户名。两种格式都能正常使用，员工名单和登录身份用的是同一个字段。
+
+**管理员判定**
+
+登录时业务系统调用 Casdoor 的 `/api/get-account` 读取该用户的角色。角色名（忽略大小写，可带 `组织/` 前缀）等于 `CASDOOR_ADMIN_ROLE` 的，就是管理员。管理员可以：
+
+- 新建项目；
+- 修改项目的名称和各角色负责人；
+- 查看所有项目的全部时间轴并生成报告。
+
+角色信息保存在登录会话里，会话有效期 7 天，所以**角色的增减要重新登录才生效**。
+
+**员工名单**
+
+「设置负责人」时的人员列表由 Casdoor 实时提供。业务系统用它自己的应用凭据（`CASDOOR_CLIENT_ID` 和 `CASDOOR_CLIENT_SECRET`）调用 Casdoor 的 `/api/get-users`，**没有在业务系统里存放任何管理员账号或密码**。结果在内存里缓存 60 秒。已被禁用的 Casdoor 用户不会出现在名单里。
+
+**接口**
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/api/users` | 管理员 | 返回 Casdoor 员工名单 |
+| POST | `/api/projects` | 管理员 | 新建项目，请求体：`projectCode`、`name`、`owners` |
+| PUT | `/api/projects/:code` | 管理员 | 修改项目，请求体：`name`、`owners` |
+
+`owners` 的格式是 `{ 角色: { id, name } }`，角色可选 `software`、`hardware`、`structure`、`id`、`manager`、`product`。未指定的角色没有人可以填写。
+
+项目编号只能包含字母、数字、点、横线、下划线，长度 1 到 64；项目名称不能为空，不超过 100 个字符。
+
+### 示例数据清空
+
+`server/db.js` 启动时检查数据库里的标记 `meta.demo_data_cleared`。标记不存在时，会删除 `projects`、`records`、`reports` 三张表的数据和 `data/uploads` 下的全部文件，然后写入标记。**只执行一次**，之后重启不会再清。
+
+本次已于 2026-11-30 17:55 重启服务时执行，清空后项目、记录、报告均为 0。
+
+### 重启服务
+
+服务运行的 Node 版本是 22.12.0，在项目根目录执行：
+
+```
+node --experimental-sqlite --env-file-if-exists=.env server/index.js
+```
+
+日志写入 `server.log`，进程号写入 `server.pid`。系统自带的 `node`（20.11）不支持这里用到的 SQLite 模块，不能用来启动。
+
+### 验证情况
+
+已在临时副本上（另一个端口、数据库副本）验证通过：
+
+- 带角色的人登录后识别为管理员，不带角色的人不是；
+- 未登录访问管理接口返回 401，非管理员返回 403；
+- 非法的角色名、项目编号、空名称、重复编号都被拦截；
+- 创建和修改项目成功，管理员能查看项目记录；
+- 重启不会重复清空数据；
+- 员工名单返回 600 人，无重复。
+
+**未验证**：前端界面没有在真实浏览器里逐项点过，只确认了构建成功和页面能加载。
+
+### 已知问题
+
+1. `tests/smoke.mjs` 已失效。它依赖示例数据和模拟登录，现在运行会失败，需要按新逻辑重写。
+2. 系统判断「是否在处理登录回调」的依据是请求里有没有 `code` 字段（`server/auth.js` 的 `resolveUser`）。所以**接口的请求体里不要使用 `code` 作为字段名**，否则会被当成登录回调处理而返回 401。新建项目接口因此用的是 `projectCode`。
+3. 项目某角色未指定负责人时，该板块没有任何人可以填写。
+4. 负责人如果后来在 Casdoor 被禁用，他仍然留在已设置好的项目里，但无法再登录。
+
+### 回退
+
+改动前的文件备份在 `/tmp/project-records-orig`（7 个源文件和 `.env`）。这是临时目录，机器重启后可能丢失。示例数据已清空，回退代码也无法恢复。

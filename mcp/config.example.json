@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "project-records": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "/data/casdoor_app/project-records/mcp/server.js"
+      ],
+      "cwd": "/data/casdoor_app/project-records",
+      "env": {
+        "PROJECT_RECORDS_URL": "http://127.0.0.1:3021",
+        "PROJECT_RECORDS_SESSION": "替换为当前用户自己的 project_records_session Cookie 值"
+      }
+    }
+  }
+}

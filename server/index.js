@@ -1,0 +1,639 @@
+import express from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { db, getProjects, getProject, createProject, updateProject, now, UPLOAD_DIR, SECTIONS, SECTION_KEYS } from './db.js';
+import { resolveUser, casdoorEnabled, casdoorConfig, casdoorCallbackPath, clearSession, listLocalUsers, ensureLocalUserMigration, syncLocalUsersFromCasdoor } from './auth.js';
+import { projectPermissions, getSystemCapabilities, writeAudit, ALLOWED_CAPABILITIES, PROJECT_CAPABILITIES } from './permissions.js';
+import { featureEnabled, globalFeatures, projectFeatures, FEATURE_DEFAULTS, FEATURE_LABELS, listFeatureFlags } from './features.js';
+import { generateReport } from './ai.js';
+import { getMcpTokenStatus, issueMcpToken } from './mcp-tokens.js';
+import { handleMcpRequest } from '../mcp/remote.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.join(__dirname, '..');
+const PORT = Number(process.env.PORT || 3001);
+const app = express();
+app.set('trust proxy', true);
+
+const allowedOrigins = new Set([
+  process.env.PUBLIC_BASE_URL,
+  'http://localhost:5173',
+  'http://127.0.0.1:5173'
+].filter(Boolean).map(value => value.replace(/\/+$/, '')));
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin && allowedOrigins.has(origin.replace(/\/+$/, ''))) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+  }
+  res.setHeader('Vary', 'Origin');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Userid, Idempotency-Key, MCP-Protocol-Version, Mcp-Session-Id, Last-Event-ID');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
+  res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id');
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
+});
+// 内网防火墙可能拦截 PUT/DELETE：允许客户端用 POST /api/...?_method=PUT|DELETE 转发。
+app.use((req, res, next) => {
+  if (req.method === 'POST' && req.path.startsWith('/api/')) {
+    const method = String(req.query._method || '').toUpperCase();
+    if (method === 'PUT' || method === 'DELETE') req.method = method;
+  }
+  next();
+});
+app.use(express.json({ limit: '25mb' }));
+app.all('/mcp', handleMcpRequest);
+app.use('/uploads', express.static(UPLOAD_DIR, { maxAge: '1d' }));
+
+const fail = (res, status, msg) => res.status(status).json({ error: msg });
+const withUser = async (req, res) => {
+  const user = await resolveUser(req, res);
+  if (!user) fail(res, 401, casdoorEnabled() ? '尚未登录 Casdoor' : '缺少有效身份');
+  return user;
+};
+const withProject = (user, code, res) => {
+  const project = getProject(code);
+  if (!project) { fail(res, 404, '项目不存在'); return null; }
+  const perm = projectPermissions(user, project);
+  if (!perm.canAccess) { fail(res, 403, '无权访问该项目'); return null; }
+  return { project, perm };
+};
+const featureOrFail = (user, project, key, res) => {
+  if (featureEnabled(user, project, key)) return true;
+  fail(res, 403, '功能未开放');
+  return false;
+};
+const withAdmin = async (req, res, capability = 'admin:project') => {
+  const user = await withUser(req, res);
+  if (!user) return null;
+  const capabilities = getSystemCapabilities(user);
+  if (!capabilities.has(capability)) { fail(res, 403, '无管理权限'); return null; }
+  const featureKey = capability === 'admin:feature' ? 'admin.feature.manage' : 'admin.project.manage';
+  if (!featureOrFail(user, null, featureKey, res)) return null;
+  return user;
+};
+const rowToRecord = r => ({ ...r, images: JSON.parse(r.images || '[]') });
+const publicUser = user => ({ id: user.id, name: user.name, businessRoles: user.businessRoles || [], isAdmin: !!user.isAdmin });
+
+function deleteImages(images) {
+  for (const url of images || []) {
+    const filename = path.basename(String(url));
+    db.prepare("UPDATE image_assets SET status = 'deleted' WHERE path = ?").run(String(url));
+    const refs = db.prepare('SELECT COUNT(*) AS count FROM records WHERE images LIKE ?').get(`%"${url}"%`).count;
+    if (refs > 0) continue;
+    const file = path.join(UPLOAD_DIR, filename);
+    try { if (fs.existsSync(file)) fs.unlinkSync(file); } catch (e) { console.error('[image] 删除失败:', file, e.message); }
+  }
+}
+
+function cleanupPendingImages() {
+  const rows = db.prepare("SELECT path FROM image_assets WHERE status = 'pending' AND expires_at <= ?").all(now());
+  for (const row of rows) deleteImages([row.path]);
+  if (rows.length) console.log(`[image] 回收过期图片 ${rows.length} 张`);
+}
+cleanupPendingImages();
+setInterval(cleanupPendingImages, 10 * 60 * 1000).unref();
+
+function matchesMagic(ext, buf) {
+  if (ext === 'png') return buf.length >= 8 && buf.subarray(0, 8).toString('hex') === '89504e470d0a1a0a';
+  if (ext === 'jpg') return buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  if (ext === 'gif') return buf.subarray(0, 4).toString() === 'GIF8';
+  if (ext === 'bmp') return buf.subarray(0, 2).toString() === 'BM';
+  if (ext === 'webp') return buf.length >= 12 && buf.subarray(0, 4).toString() === 'RIFF' && buf.subarray(8, 12).toString() === 'WEBP';
+  return false;
+}
+
+function prepareRecordImages(user, images, oldRecord = null) {
+  if (!Array.isArray(images)) throw new Error('图片格式不正确');
+  if (images.length > 9) throw new Error('单条记录最多 9 张图片');
+  const oldImages = oldRecord ? JSON.parse(oldRecord.images || '[]') : [];
+  const clean = [...new Set(images.map(String))];
+  for (const url of clean) {
+    if (!/^\/uploads\/[A-Za-z0-9._-]+$/.test(url)) throw new Error('图片路径不合法');
+    if (oldImages.includes(url)) continue;
+    const asset = db.prepare('SELECT * FROM image_assets WHERE path = ?').get(url);
+    if (!asset || asset.uploader_id !== user.id || asset.status !== 'pending' || asset.expires_at <= now()) {
+      throw new Error('图片不存在、已绑定或无权使用');
+    }
+  }
+  return clean;
+}
+
+function bindRecordImages(recordId, images) {
+  for (const url of images) {
+    db.prepare("UPDATE image_assets SET status = 'bound', record_id = ? WHERE path = ? AND status = 'pending'").run(recordId, url);
+  }
+}
+
+function validateRecordContent(content, images) {
+  const text = String(content ?? '').trim();
+  if (text.length > 20000) throw new Error('文字内容不能超过 20000 字');
+  if (!text && !images.length) throw new Error('文字和图片至少填写一项');
+  return text;
+}
+
+function idempotencyKey(req) {
+  return String(req.headers['idempotency-key'] || '').trim();
+}
+function idempotentResource(req, user, endpoint) {
+  const key = idempotencyKey(req);
+  if (!key) return null;
+  const row = db.prepare('SELECT resource_id FROM idempotency_keys WHERE key = ? AND user_id = ? AND endpoint = ?').get(key, user.id, endpoint);
+  return row?.resource_id || null;
+}
+function saveIdempotency(req, user, endpoint, resourceId) {
+  const key = idempotencyKey(req);
+  if (!key) return;
+  db.prepare('INSERT OR IGNORE INTO idempotency_keys(key, user_id, endpoint, resource_id, created_at) VALUES (?, ?, ?, ?, ?)')
+    .run(key, user.id, endpoint, resourceId, now());
+}
+
+function projectView(user, project) {
+  const perm = projectPermissions(user, project);
+  const features = projectFeatures(user, project, perm);
+  return {
+    code: project.code,
+    name: project.name,
+    owners: project.owners,
+    writable: perm.writable,
+    canViewAll: perm.canViewAll,
+    canAppend: perm.canAppend,
+    businessRoles: perm.businessRoles,
+    features,
+    canAccess: perm.canAccess
+  };
+}
+
+// Casdoor 公共配置（不含密钥）、回调与退出登录
+app.get('/api/auth/config', (req, res) => res.json(casdoorConfig(req, res)));
+app.get(casdoorCallbackPath(), async (req, res) => {
+  const user = await resolveUser(req, res);
+  if (!user) return res.redirect('/?auth_error=login_failed');
+  res.redirect('/');
+});
+app.post('/api/logout', (req, res) => { clearSession(res); res.json({ ok: true }); });
+
+function mcpPublicUrl(req) {
+  if (process.env.MCP_PUBLIC_URL) return process.env.MCP_PUBLIC_URL;
+  const base = process.env.PUBLIC_BASE_URL || `${req.protocol}://${req.get('host')}`;
+  return `${base.replace(/\/+$/, '')}/mcp`;
+}
+app.get('/api/mcp/config', async (req, res) => {
+  const user = await withUser(req, res); if (!user) return;
+  res.json({
+    connectorName: '项目记录平台',
+    url: mcpPublicUrl(req),
+    authorizationHeader: 'Authorization',
+    authorizationScheme: 'Bearer',
+    ...getMcpTokenStatus(user.id)
+  });
+});
+app.post('/api/mcp/token', async (req, res) => {
+  const user = await withUser(req, res); if (!user) return;
+  const token = issueMcpToken(user.id);
+  writeAudit(user.id, 'mcp.token.rotate', 'user', user.id, { url: mcpPublicUrl(req) });
+  res.json({ token, tokenType: 'Bearer', url: mcpPublicUrl(req), message: '令牌仅本次显示，重置后旧令牌立即失效' });
+});
+
+// 身份、业务角色、项目清单与功能开放结果
+app.get('/api/context', async (req, res) => {
+  const user = await withUser(req, res); if (!user) return;
+  const projects = getProjects().map(project => projectView(user, project))
+    .filter(project => project.canAccess && Object.values(project.features).some(Boolean))
+    .map(({ canAccess, ...project }) => project);
+  res.json({
+    user: publicUser(user),
+    features: globalFeatures(user, getSystemCapabilities(user)),
+    projects,
+    sections: SECTIONS,
+    auth: { casdoor: casdoorEnabled(), provider: casdoorEnabled() ? 'Casdoor' : 'mock' }
+  });
+});
+
+// 项目看板：统计范围与当前用户的项目、记录和报告可见权限一致
+app.get('/api/dashboard', async (req, res) => {
+  const user = await withUser(req, res); if (!user) return;
+  const allRecords = db.prepare("SELECT * FROM records WHERE type = 'product_feature' ORDER BY created_at DESC").all().map(rowToRecord);
+  const allReports = db.prepare('SELECT id, project_code, created_at FROM reports').all();
+  const projectStats = [];
+  const visibleRecords = [];
+  let reportCount = 0;
+
+  for (const project of getProjects()) {
+    const perm = projectPermissions(user, project);
+    if (!perm.canAccess) continue;
+    const canAll = perm.canViewAll && featureEnabled(user, project, 'timeline.product_feature.read.all');
+    const canMine = perm.writable.length > 0 && featureEnabled(user, project, 'record.product_feature.read.mine');
+    const records = canAll
+      ? allRecords.filter(record => record.project_code === project.code)
+      : (canMine ? allRecords.filter(record => record.project_code === project.code && record.author_id === user.id) : []);
+    const canViewReports = perm.canViewReports && featureEnabled(user, project, 'report.view');
+    const reports = canViewReports ? allReports.filter(report => report.project_code === project.code) : [];
+    visibleRecords.push(...records);
+    reportCount += reports.length;
+    const ownerCount = SECTIONS.filter(section => project.owners?.[section.key]?.id).length;
+    projectStats.push({
+      code: project.code,
+      name: project.name,
+      ownerCount,
+      ownerTotal: SECTIONS.length,
+      recordCount: records.length,
+      reportCount: reports.length,
+      lastRecordAt: records[0]?.created_at || null,
+      canViewAll: canAll
+    });
+  }
+
+  const sectionDistribution = SECTIONS.map(section => ({
+    key: section.key,
+    label: section.label,
+    count: visibleRecords.filter(record => record.section === section.key).length
+  }));
+  const trend = [];
+  for (let offset = 6; offset >= 0; offset--) {
+    const date = new Date(Date.now() - offset * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    trend.push({ date, count: visibleRecords.filter(record => record.created_at.slice(0, 10) === date).length });
+  }
+  projectStats.sort((a, b) => String(b.lastRecordAt || '').localeCompare(String(a.lastRecordAt || '')) || a.code.localeCompare(b.code));
+  const recentRecords = [...visibleRecords]
+    .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
+    .slice(0, 6)
+    .map(record => {
+      const project = projectStats.find(item => item.code === record.project_code);
+      return {
+        id: record.id,
+        projectCode: record.project_code,
+        projectName: project?.name || record.project_code,
+        section: record.section,
+        sectionLabel: SECTIONS.find(section => section.key === record.section)?.label || record.section,
+        authorName: record.author_name,
+        createdAt: record.created_at,
+        excerpt: String(record.content || '').replace(/\s+/g, ' ').slice(0, 100) || '（仅图片）'
+      };
+    });
+
+  res.json({
+    generatedAt: now(),
+    scopeNote: user.isAdmin ? '按全部项目及可见记录统计' : '按你归属的项目和当前可见记录统计',
+    totals: {
+      projects: projectStats.length,
+      activeProjects: projectStats.filter(project => project.recordCount > 0).length,
+      records: visibleRecords.length,
+      reports: reportCount,
+      contributors: new Set(visibleRecords.map(record => record.author_id)).size
+    },
+    sectionDistribution,
+    trend,
+    projects: projectStats,
+    recentRecords
+  });
+});
+
+app.get('/api/features', async (req, res) => {
+  const user = await withUser(req, res); if (!user) return;
+  res.json({
+    user: publicUser(user),
+    features: globalFeatures(user, getSystemCapabilities(user))
+  });
+});
+
+// 本地业务角色与角色-能力映射
+app.get('/api/admin/roles', async (req, res) => {
+  const user = await withAdmin(req, res); if (!user) return;
+  const roles = db.prepare('SELECT key, name, scope, description FROM roles ORDER BY scope, key').all();
+  const permissions = db.prepare('SELECT role_key, capability, project_code FROM role_permissions ORDER BY role_key, capability').all();
+  const userRoles = db.prepare('SELECT user_id, role_key, scope, project_code, granted_by, created_at, expires_at FROM user_roles ORDER BY user_id, role_key').all();
+  res.json({ roles, permissions, userRoles, users: listLocalUsers(), allowedCapabilities: ALLOWED_CAPABILITIES });
+});
+
+app.put('/api/admin/roles/:key/permissions', async (req, res) => {
+  const user = await withAdmin(req, res); if (!user) return;
+  const role = db.prepare('SELECT key FROM roles WHERE key = ?').get(req.params.key);
+  if (!role) return fail(res, 404, '角色不存在');
+  const capabilities = req.body?.capabilities;
+  if (!Array.isArray(capabilities) || capabilities.some(capability => !ALLOWED_CAPABILITIES.includes(capability))) {
+    return fail(res, 400, '能力清单不合法');
+  }
+  db.prepare("DELETE FROM role_permissions WHERE role_key = ? AND project_code = ''").run(role.key);
+  for (const capability of [...new Set(capabilities)]) {
+    db.prepare("INSERT INTO role_permissions(role_key, capability, project_code) VALUES (?, ?, '')").run(role.key, capability);
+  }
+  writeAudit(user.id, 'role.permissions.update', 'role', role.key, capabilities);
+  res.json({ ok: true, capabilities });
+});
+
+app.put('/api/admin/users/:userId/roles', async (req, res) => {
+  const user = await withAdmin(req, res); if (!user) return;
+  const targetId = String(req.params.userId);
+  if (!db.prepare("SELECT id FROM local_users WHERE id = ? AND status = 'active'").get(targetId)) return fail(res, 404, '平台用户不存在');
+  const roles = req.body?.roles;
+  const systemRoleKeys = db.prepare("SELECT key FROM roles WHERE scope = 'system'").all().map(row => row.key);
+  if (!Array.isArray(roles) || roles.some(role => !systemRoleKeys.includes(role))) return fail(res, 400, '系统角色清单不合法');
+  const clean = [...new Set(roles)];
+  const current = db.prepare("SELECT role_key FROM user_roles WHERE user_id = ? AND scope = 'system'").all(targetId).map(row => row.role_key);
+  if (current.includes('sys_admin') && !clean.includes('sys_admin')) {
+    const count = db.prepare("SELECT COUNT(*) AS count FROM user_roles WHERE role_key = 'sys_admin' AND scope = 'system'").get().count;
+    if (count <= 1) return fail(res, 400, '至少需要保留一名平台管理员');
+  }
+  db.prepare("DELETE FROM user_roles WHERE user_id = ? AND scope = 'system'").run(targetId);
+  for (const role of clean) {
+    db.prepare(`INSERT INTO user_roles(user_id, role_key, scope, project_code, granted_by, created_at, expires_at)
+      VALUES (?, ?, 'system', '', ?, ?, NULL)`).run(targetId, role, user.id, now());
+  }
+  writeAudit(user.id, 'user.roles.update', 'user', targetId, clean);
+  res.json({ ok: true, userId: targetId, roles: clean });
+});
+
+// 功能开关
+app.get('/api/admin/features', async (req, res) => {
+  const user = await withAdmin(req, res, 'admin:feature'); if (!user) return;
+  res.json({ defaults: FEATURE_DEFAULTS, labels: FEATURE_LABELS, flags: listFeatureFlags(), users: listLocalUsers() });
+});
+
+app.put('/api/admin/features/:key', async (req, res) => {
+  const user = await withAdmin(req, res, 'admin:feature'); if (!user) return;
+  const key = req.params.key;
+  if (!(key in FEATURE_DEFAULTS)) return fail(res, 404, '未知功能');
+  const { scope = 'global', targetKey = '', enabled } = req.body || {};
+  if (!['global', 'project', 'user'].includes(scope)) return fail(res, 400, '开关范围不合法');
+  if (typeof enabled !== 'boolean') return fail(res, 400, 'enabled 必须是布尔值');
+  if (scope === 'global' && targetKey) return fail(res, 400, '全局开关不需要 targetKey');
+  if (scope !== 'global' && !String(targetKey).trim()) return fail(res, 400, '项目或用户开关需要 targetKey');
+  if (scope === 'project' && !getProject(targetKey)) return fail(res, 404, '项目不存在');
+  const target = scope === 'global' ? '' : String(targetKey).trim();
+  db.prepare(`INSERT INTO feature_flags(key, scope, target_key, enabled, updated_by, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(key, scope, target_key) DO UPDATE SET enabled = excluded.enabled, updated_by = excluded.updated_by, updated_at = excluded.updated_at`)
+    .run(key, scope, target, enabled ? 1 : 0, user.id, now());
+  writeAudit(user.id, 'feature.update', 'feature', key, { scope, targetKey: target, enabled });
+  res.json({ ok: true, key, scope, targetKey: target, enabled });
+});
+
+// 项目管理与项目显式授权
+app.get('/api/users', async (req, res) => {
+  const user = await withAdmin(req, res); if (!user) return;
+  res.json({ users: listLocalUsers() });
+});
+
+app.post('/api/users/sync', async (req, res) => {
+  const user = await withAdmin(req, res); if (!user) return;
+  try {
+    const count = await syncLocalUsersFromCasdoor({ force: true });
+    writeAudit(user.id, 'users.sync', 'system', 'local_users', { count });
+    res.json({ ok: true, count, users: listLocalUsers() });
+  } catch (e) { fail(res, 502, `从 Casdoor 同步用户失败：${e.message}`); }
+});
+
+app.post('/api/projects', async (req, res) => {
+  const user = await withAdmin(req, res); if (!user) return;
+  const { projectCode, name, owners } = req.body || {};
+  try {
+    const project = createProject({ code: projectCode, name, owners });
+    writeAudit(user.id, 'project.create', 'project', project.code, { name: project.name });
+    res.status(201).json({ project });
+  } catch (e) { fail(res, 400, e.message); }
+});
+
+app.put('/api/projects/:code', async (req, res) => {
+  const user = await withAdmin(req, res); if (!user) return;
+  const { name, owners } = req.body || {};
+  try {
+    const project = updateProject(req.params.code, { name, owners });
+    writeAudit(user.id, 'project.update', 'project', project.code, { name: project.name, owners: project.owners });
+    res.json({ project });
+  } catch (e) { fail(res, 400, e.message); }
+});
+
+app.get('/api/projects/:code/grants', async (req, res) => {
+  const user = await withAdmin(req, res); if (!user) return;
+  if (!getProject(req.params.code)) return fail(res, 404, '项目不存在');
+  const grants = db.prepare('SELECT project_code, user_id, capabilities, granted_by, created_at, expires_at FROM project_grants WHERE project_code = ?').all(req.params.code)
+    .map(grant => ({ ...grant, capabilities: JSON.parse(grant.capabilities || '[]') }));
+  res.json({ grants });
+});
+
+app.put('/api/projects/:code/grants', async (req, res) => {
+  const user = await withAdmin(req, res); if (!user) return;
+  const project = getProject(req.params.code);
+  if (!project) return fail(res, 404, '项目不存在');
+  const { userId, capabilities = [], expiresAt = null } = req.body || {};
+  if (!String(userId || '').trim()) return fail(res, 400, 'userId 不能为空');
+  if (!Array.isArray(capabilities) || capabilities.some(capability => !PROJECT_CAPABILITIES.includes(capability))) {
+    return fail(res, 400, '授权能力清单不合法');
+  }
+  if (expiresAt && Number.isNaN(Date.parse(expiresAt))) return fail(res, 400, 'expiresAt 不是有效时间');
+  const targetId = String(userId).trim();
+  if (!db.prepare("SELECT id FROM local_users WHERE id = ? AND status = 'active'").get(targetId)) return fail(res, 404, '平台用户不存在');
+  const clean = [...new Set(capabilities)];
+  if (!clean.length) {
+    db.prepare('DELETE FROM project_grants WHERE project_code = ? AND user_id = ?').run(project.code, targetId);
+  } else {
+    db.prepare(`INSERT INTO project_grants(project_code, user_id, capabilities, granted_by, created_at, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(project_code, user_id) DO UPDATE SET capabilities = excluded.capabilities, granted_by = excluded.granted_by, expires_at = excluded.expires_at`)
+      .run(project.code, targetId, JSON.stringify(clean), user.id, now(), expiresAt);
+  }
+  writeAudit(user.id, 'project.grant.update', 'project', project.code, { userId: targetId, capabilities: clean, expiresAt });
+  res.json({ ok: true, projectCode: project.code, userId: targetId, capabilities: clean, expiresAt });
+});
+
+// 记录列表：有全部时间轴资格看全部，否则只看自己
+app.get('/api/projects/:code/records', async (req, res) => {
+  const user = await withUser(req, res); if (!user) return;
+  const ctx = withProject(user, req.params.code, res); if (!ctx) return;
+  const type = String(req.query.type || 'product_feature');
+  if (!['product_feature', 'knowledge_experience'].includes(type)) return fail(res, 400, '未知记录种类');
+  const allFeature = `timeline.${type}.read.all`;
+  const mineFeature = `record.${type}.read.mine`;
+  const canAll = ctx.perm.canViewAll && featureEnabled(user, ctx.project, allFeature);
+  const canMine = ctx.perm.writable.length > 0 && featureEnabled(user, ctx.project, mineFeature);
+  if (!canAll && !canMine) return fail(res, 403, '功能未开放或无权查看记录');
+  const rows = canAll
+    ? db.prepare('SELECT * FROM records WHERE project_code = ? AND type = ? ORDER BY created_at ASC').all(ctx.project.code, type)
+    : db.prepare('SELECT * FROM records WHERE project_code = ? AND type = ? AND author_id = ? ORDER BY created_at ASC').all(ctx.project.code, type, user.id);
+  res.json({ records: rows.map(rowToRecord), canViewAll: canAll, writable: ctx.perm.writable });
+});
+
+// 新增记录（每次提交一条）
+app.post('/api/records', async (req, res) => {
+  const user = await withUser(req, res); if (!user) return;
+  const { projectCode, section, content = '', images = [], type = 'product_feature' } = req.body || {};
+  const ctx = withProject(user, projectCode, res); if (!ctx) return;
+  if (!SECTION_KEYS.includes(section)) return fail(res, 400, '未知板块');
+  if (!['product_feature', 'knowledge_experience'].includes(type)) return fail(res, 400, '未知记录种类');
+  const directWrite = ctx.perm.writable.includes(section);
+  const appendWrite = type === 'product_feature' && ctx.perm.canAppend;
+  if (!directWrite && !appendWrite) return fail(res, 403, '无权在该板块填写');
+  const featureKey = directWrite ? `record.${type}.write` : 'timeline.product_feature.append';
+  if (!featureOrFail(user, ctx.project, featureKey, res)) return;
+
+  const existingId = idempotentResource(req, user, 'records.create');
+  if (existingId) {
+    const existing = db.prepare('SELECT * FROM records WHERE id = ?').get(existingId);
+    if (existing) return res.json(rowToRecord(existing));
+  }
+
+  try {
+    const cleanImages = prepareRecordImages(user, images);
+    const text = validateRecordContent(content, cleanImages);
+    const t = now();
+    const info = db.prepare(`INSERT INTO records
+      (project_code, section, type, content, images, author_id, author_name, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(ctx.project.code, section, type, text, JSON.stringify(cleanImages), user.id, user.name, t, t);
+    const recordId = Number(info.lastInsertRowid);
+    bindRecordImages(recordId, cleanImages);
+    saveIdempotency(req, user, 'records.create', recordId);
+    writeAudit(user.id, 'record.create', 'record', recordId, { projectCode: ctx.project.code, section, type });
+    res.status(201).json(rowToRecord(db.prepare('SELECT * FROM records WHERE id = ?').get(recordId)));
+  } catch (e) { fail(res, 400, e.message); }
+});
+
+// 编辑自己的记录（保持同一条）
+app.put('/api/records/:id', async (req, res) => {
+  const user = await withUser(req, res); if (!user) return;
+  const id = Number(req.params.id);
+  const old = db.prepare('SELECT * FROM records WHERE id = ?').get(id);
+  if (!old) return fail(res, 404, '记录不存在');
+  if (old.author_id !== user.id) return fail(res, 403, '只能编辑自己提交的记录');
+  const ctx = withProject(user, old.project_code, res); if (!ctx) return;
+  const directWrite = ctx.perm.writable.includes(old.section);
+  const appendWrite = old.type === 'product_feature' && ctx.perm.canAppend;
+  if (!directWrite && !appendWrite) return fail(res, 403, '当前已无该板块写入权限');
+  const featureKey = directWrite ? `record.${old.type}.write` : 'timeline.product_feature.append';
+  if (!featureOrFail(user, ctx.project, featureKey, res)) return;
+  const { content = '', images = [] } = req.body || {};
+  try {
+    const cleanImages = prepareRecordImages(user, images, old);
+    const text = validateRecordContent(content, cleanImages);
+    db.prepare('UPDATE records SET content = ?, images = ?, updated_at = ? WHERE id = ?')
+      .run(text, JSON.stringify(cleanImages), now(), id);
+    bindRecordImages(id, cleanImages);
+    const oldImages = JSON.parse(old.images || '[]');
+    deleteImages(oldImages.filter(url => !cleanImages.includes(url)));
+    writeAudit(user.id, 'record.update', 'record', id, { projectCode: old.project_code, section: old.section });
+    res.json(rowToRecord(db.prepare('SELECT * FROM records WHERE id = ?').get(id)));
+  } catch (e) { fail(res, 400, e.message); }
+});
+
+// 删除记录并同步删除图片
+app.delete('/api/records/:id', async (req, res) => {
+  const user = await withUser(req, res); if (!user) return;
+  const id = Number(req.params.id);
+  const old = db.prepare('SELECT * FROM records WHERE id = ?').get(id);
+  if (!old) return fail(res, 404, '记录不存在');
+  if (old.author_id !== user.id) return fail(res, 403, '只能删除自己提交的记录');
+  const ctx = withProject(user, old.project_code, res); if (!ctx) return;
+  const directWrite = ctx.perm.writable.includes(old.section);
+  const appendWrite = old.type === 'product_feature' && ctx.perm.canAppend;
+  if (!directWrite && !appendWrite) return fail(res, 403, '当前已无该板块写入权限');
+  const featureKey = directWrite ? `record.${old.type}.write` : 'timeline.product_feature.append';
+  if (!featureOrFail(user, ctx.project, featureKey, res)) return;
+  db.prepare('DELETE FROM records WHERE id = ?').run(id);
+  deleteImages(JSON.parse(old.images || '[]'));
+  writeAudit(user.id, 'record.delete', 'record', id, { projectCode: old.project_code, section: old.section });
+  res.json({ ok: true });
+});
+
+// 截图粘贴上传：先登记 pending 资产，保存记录时再绑定
+app.post('/api/images', async (req, res) => {
+  const user = await withUser(req, res); if (!user) return;
+  const data = req.body?.data || '';
+  const m = /^data:image\/(png|jpeg|jpg|gif|webp|bmp);base64,(.+)$/s.exec(data);
+  if (!m) return fail(res, 400, '仅支持图片 dataURL');
+  const ext = m[1] === 'jpeg' ? 'jpg' : m[1];
+  const buf = Buffer.from(m[2], 'base64');
+  if (!buf.length || buf.length > 20 * 1024 * 1024) return fail(res, 400, '图片为空或超过 20MB');
+  if (!matchesMagic(ext, buf)) return fail(res, 400, '图片内容与格式不一致');
+  const token = crypto.randomUUID();
+  const filename = `${crypto.randomUUID()}.${ext}`;
+  const url = `/uploads/${filename}`;
+  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+  try {
+    fs.writeFileSync(path.join(UPLOAD_DIR, filename), buf);
+    db.prepare(`INSERT INTO image_assets(token, path, uploader_id, status, record_id, created_at, expires_at)
+      VALUES (?, ?, ?, 'pending', NULL, ?, ?)`).run(token, url, user.id, now(), expiresAt);
+    res.status(201).json({ path: url, token, expiresAt });
+  } catch (e) {
+    try { fs.unlinkSync(path.join(UPLOAD_DIR, filename)); } catch { /* ignore */ }
+    fail(res, 500, `图片保存失败：${e.message}`);
+  }
+});
+
+app.delete('/api/images/:token', async (req, res) => {
+  const user = await withUser(req, res); if (!user) return;
+  const asset = db.prepare('SELECT * FROM image_assets WHERE token = ?').get(req.params.token);
+  if (!asset) return fail(res, 404, '图片不存在');
+  if (asset.uploader_id !== user.id) return fail(res, 403, '只能移除自己上传的图片');
+  if (asset.status !== 'pending') return fail(res, 409, '图片已绑定记录，请通过编辑记录移除');
+  deleteImages([asset.path]);
+  res.json({ ok: true });
+});
+
+// 报告：查看与生成分别校验资格和功能开关
+app.get('/api/reports', async (req, res) => {
+  const user = await withUser(req, res); if (!user) return;
+  const ctx = withProject(user, req.query.projectCode, res); if (!ctx) return;
+  if (!ctx.perm.canViewReports) return fail(res, 403, '无报告查看权限');
+  if (!featureOrFail(user, ctx.project, 'report.view', res)) return;
+  const rows = db.prepare('SELECT * FROM reports WHERE project_code = ? ORDER BY created_at DESC').all(ctx.project.code);
+  res.json({ reports: rows });
+});
+
+app.get('/api/reports/:id', async (req, res) => {
+  const user = await withUser(req, res); if (!user) return;
+  const report = db.prepare('SELECT * FROM reports WHERE id = ?').get(Number(req.params.id));
+  if (!report) return fail(res, 404, '报告不存在');
+  const ctx = withProject(user, report.project_code, res); if (!ctx) return;
+  if (!ctx.perm.canViewReports) return fail(res, 403, '无报告查看权限');
+  if (!featureOrFail(user, ctx.project, 'report.view', res)) return;
+  res.json(report);
+});
+
+app.post('/api/reports/generate', async (req, res) => {
+  const user = await withUser(req, res); if (!user) return;
+  const code = req.body?.projectCode;
+  const ctx = withProject(user, code, res); if (!ctx) return;
+  if (!ctx.perm.canGenerateReports) return fail(res, 403, '无报告生成权限');
+  if (!featureOrFail(user, ctx.project, 'report.generate', res)) return;
+  const existingId = idempotentResource(req, user, 'reports.generate');
+  if (existingId) {
+    const existing = db.prepare('SELECT * FROM reports WHERE id = ?').get(existingId);
+    if (existing) return res.json(existing);
+  }
+  const all = db.prepare("SELECT * FROM records WHERE type = 'product_feature' ORDER BY created_at ASC").all().map(rowToRecord);
+  const current = all.filter(record => record.project_code === ctx.project.code);
+  if (!current.length) return fail(res, 409, '本项目还没有产品特征记录，请先提交');
+  const result = await generateReport(ctx.project, current, all);
+  const inputProjectCount = new Set(all.map(record => record.project_code)).size;
+  const info = db.prepare(`INSERT INTO reports
+    (project_code, content, creator_id, creator_name, created_at, model, prompt_version, input_record_count, input_project_count, status, error_message)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(ctx.project.code, result.content, user.id, user.name, now(), result.model, result.promptVersion, all.length, inputProjectCount, result.status, result.errorMessage || '');
+  const reportId = Number(info.lastInsertRowid);
+  saveIdempotency(req, user, 'reports.generate', reportId);
+  writeAudit(user.id, 'report.generate', 'report', reportId, { projectCode: ctx.project.code, status: result.status });
+  res.status(201).json(db.prepare('SELECT * FROM reports WHERE id = ?').get(reportId));
+});
+
+// 生产模式：由后端托管前端构建产物
+const DIST = path.join(ROOT, 'web', 'dist');
+if (fs.existsSync(DIST)) {
+  app.use(express.static(DIST));
+  app.get(/^(?!\/api\/|\/uploads\/).*/, (req, res) => res.sendFile(path.join(DIST, 'index.html')));
+}
+
+app.use((err, req, res, next) => {
+  console.error('[server]', err);
+  fail(res, 500, err.message || '服务器错误');
+});
+
+ensureLocalUserMigration()
+  .then(() => syncLocalUsersFromCasdoor().catch(e => console.warn('[users] 启动时同步 Casdoor 用户失败:', e.message)))
+  .then(() => app.listen(PORT, () => console.log(`API 已启动: http://localhost:${PORT}`)))
+  .catch(err => {
+    console.error('[migration] 本地用户迁移失败，服务未启动:', err);
+    process.exit(1);
+  });
