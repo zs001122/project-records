@@ -28,17 +28,26 @@ h3 { margin: 0; font-size: 16px; }
 }
 .brand-title { font-size: 17px; font-weight: 750; letter-spacing: .02em; }
 .brand-sub { margin-top: 1px; color: #91a0bd; font-size: 11px; }
-.side-nav { margin-top: 38px; }
-.side-caption { margin: 0 10px 10px; color: #7283a5; font-size: 11px; letter-spacing: .12em; }
+.side-nav { display: grid; gap: 22px; margin-top: 34px; }
+.side-nav-group { display: grid; gap: 5px; }
+.side-caption { margin: 0 10px 7px; color: #7283a5; font-size: 10px; font-weight: 700; letter-spacing: .12em; }
 .side-nav-item {
   width: 100%; display: flex; align-items: center; gap: 10px; padding: 11px 12px;
   border: 0; border-radius: 10px; background: transparent; color: #a9b6ce;
   text-align: left; cursor: pointer;
 }
 .side-nav-item.active, .side-nav-item:hover { background: rgba(111, 155, 255, .14); color: #fff; }
-.sidebar-note { margin-top: auto; padding: 14px; border: 1px solid rgba(255,255,255,.08); border-radius: 12px; background: rgba(255,255,255,.04); }
+.side-nav-copy { display: grid; min-width: 0; gap: 1px; }
+.side-nav-copy strong { color: inherit; font-size: 13px; font-weight: 620; }
+.side-nav-copy small { overflow: hidden; color: #7686a7; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.side-nav-item.active .side-nav-copy small, .side-nav-item:hover .side-nav-copy small { color: #adbcda; }
+.sidebar-note { margin-top: auto; padding: 14px; border: 1px solid rgba(255,255,255,.09); border-radius: 12px; background: linear-gradient(145deg, rgba(111,155,255,.12), rgba(255,255,255,.035)); }
+.sidebar-note-kicker { margin-bottom: 4px; color: #8ea4d1; font-size: 10px; letter-spacing: .08em; }
 .sidebar-note-title { margin-bottom: 4px; font-size: 12px; font-weight: 650; }
 .sidebar-note-text { color: #8e9db9; font-size: 11px; line-height: 1.7; }
+.sidebar-progress { height: 4px; margin-top: 12px; overflow: hidden; border-radius: 999px; background: rgba(255,255,255,.1); }
+.sidebar-progress span { display: block; height: 100%; border-radius: inherit; background: #6f9bff; }
+.sidebar-note-foot { display: flex; justify-content: space-between; margin-top: 6px; color: #7182a4; font-size: 10px; }
 .app-main { min-height: 100vh; margin-left: 232px; }
 .topbar {
   height: 70px; position: sticky; top: 0; z-index: 30;
@@ -48,7 +57,10 @@ h3 { margin: 0; font-size: 16px; }
 }
 .breadcrumb { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--muted); font-size: 13px; }
 .breadcrumb strong { overflow: hidden; color: var(--ink); font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+.breadcrumb-root { color: #53627a; font-weight: 600; }
 .topbar-right { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+.phase-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border: 1px solid #dce7fb; border-radius: 999px; background: #f4f7ff; color: #4b66a4; font-size: 11px; white-space: nowrap; }
+.phase-chip i { width: 6px; height: 6px; border-radius: 50%; background: #4b78ee; box-shadow: 0 0 0 3px #e4ecff; }
 .user-profile { display: flex; align-items: center; gap: 9px; padding: 4px 8px 4px 4px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
 .user-avatar { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 9px; background: var(--primary-soft); color: var(--primary); font-size: 12px; font-weight: 750; }
 .user-name { max-width: 120px; overflow: hidden; font-size: 13px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
@@ -90,6 +102,8 @@ h3 { margin: 0; font-size: 16px; }
 .tag-blue { background: var(--primary-soft); color: var(--primary); }
 .tag-green { background: #eaf8f2; color: var(--success); }
 .tag-gray { background: #f0f3f8; color: #6f7e95; }
+.tag-amber { background: var(--warning-soft); color: var(--warning); }
+.tag-danger { background: var(--danger-soft); color: var(--danger); }
 
 .btn { min-height: 36px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 7px 14px; border: 1px solid #dce3ed; border-radius: 9px; background: #fff; color: #4c5b73; cursor: pointer; transition: background .15s, border-color .15s, color .15s, box-shadow .15s; }
 .btn:hover { border-color: #bfcbe0; background: #f9fbfd; color: #253653; }

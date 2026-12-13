@@ -9,7 +9,10 @@ function canReview(user, projectCode) {
   const project = getProject(projectCode);
   if (!project) return false;
   if (user.isAdmin) return true;
-  return projectPermissions(user, project).canAppend; // 项目经理 / 产品经理
+  const permissions = projectPermissions(user, project);
+  // 审核是项目治理动作，不能因为被授予时间轴追加能力就自动获得。
+  // 只有当前项目的项目经理/产品经理角色可以审核结论文档。
+  return permissions.canAccess && permissions.businessRoles.some(role => ['manager', 'product'].includes(role));
 }
 function canAccessProject(user, projectCode) {
   const project = getProject(projectCode);
@@ -44,6 +47,8 @@ function docView(row, user) {
   };
 }
 function visible(row, user) {
+  // 已入库文档也必须遵守项目访问边界，避免跨项目泄露结论内容。
+  if (!canAccessProject(user, row.project_code)) return false;
   return row.status === 'archived'
     || (row.author_id === user.id && canAccessProject(user, row.project_code))
     || canReview(user, row.project_code);
@@ -76,7 +81,7 @@ export function registerConclusionRoutes(app, { withUser, withProject, fail, wri
     const status = String(req.query.status || '').trim();
     if (status && !STATUSES.includes(status)) return fail(res, 400, '未知文档状态');
     let rows = db.prepare('SELECT * FROM conclusion_docs ORDER BY created_at DESC').all();
-    if (scope === 'archived') rows = rows.filter(row => row.status === 'archived');
+    if (scope === 'archived') rows = rows.filter(row => row.status === 'archived' && canAccessProject(user, row.project_code));
     else if (scope === 'mine') rows = rows.filter(row => row.author_id === user.id && visible(row, user));
     else rows = rows.filter(row => row.status === 'pending_review' && canReview(user, row.project_code));
     if (status) rows = rows.filter(row => row.status === status);

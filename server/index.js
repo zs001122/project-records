@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { db, getProjects, getProject, createProject, updateProject, now, UPLOAD_DIR, SECTIONS, SECTION_KEYS } from './db.js';
+import { db, getProjects, getProject, createProject, updateProject, ownerBindingState, now, UPLOAD_DIR, SECTIONS, SECTION_KEYS } from './db.js';
 import { resolveUser, casdoorEnabled, casdoorConfig, casdoorCallbackPath, clearSession, listLocalUsers, ensureLocalUserMigration, syncLocalUsersFromCasdoor } from './auth.js';
 import { projectPermissions, getSystemCapabilities, writeAudit, ALLOWED_CAPABILITIES, PROJECT_CAPABILITIES } from './permissions.js';
 import { featureEnabled, globalFeatures, projectFeatures, FEATURE_DEFAULTS, FEATURE_LABELS, listFeatureFlags, RECORD_TYPE_KEYS } from './features.js';
@@ -52,7 +52,6 @@ app.use((req, res, next) => {
 });
 app.use(express.json({ limit: '25mb' }));
 app.all('/mcp', handleMcpRequest);
-app.use('/uploads', express.static(UPLOAD_DIR, { maxAge: '1d' }));
 
 const fail = (res, status, msg) => res.status(status).json({ error: msg });
 const withUser = async (req, res) => {
@@ -199,8 +198,12 @@ function projectView(user, project) {
     code: project.code,
     name: project.name,
     owners: project.owners,
+    ownerBinding: ownerBindingState(project.owners),
     techexcelName: project.techexcel_name || '',
     businessUnit: project.business_unit || '',
+    sourceSystem: project.source_system || 'manual',
+    sourceUpdatedAt: project.source_updated_at || null,
+    sourceSyncRunId: project.source_sync_run_id || null,
     writable: perm.writable,
     canViewAll: perm.canViewAll,
     canAppend: perm.canAppend,
@@ -209,6 +212,29 @@ function projectView(user, project) {
     canAccess: perm.canAccess
   };
 }
+
+// 图片属于受项目权限保护的业务数据，不能通过静态目录匿名访问。
+// pending 图片仅允许上传者查看，已绑定图片需同时通过所属项目权限校验。
+app.get('/uploads/:filename', async (req, res) => {
+  const filename = String(req.params.filename || '');
+  if (!/^[A-Za-z0-9._-]+$/.test(filename)) return fail(res, 404, '图片不存在');
+  const asset = db.prepare('SELECT * FROM image_assets WHERE path = ?').get(`/uploads/${filename}`);
+  if (!asset || asset.status === 'deleted') return fail(res, 404, '图片不存在');
+  const user = await resolveUser(req, res);
+  if (!user) return fail(res, 401, casdoorEnabled() ? '尚未登录 Casdoor' : '缺少有效身份');
+  if (asset.status === 'pending') {
+    if (asset.uploader_id !== user.id || asset.expires_at <= now()) return fail(res, 404, '图片不存在');
+  } else if (asset.status === 'bound') {
+    const record = db.prepare('SELECT project_code FROM records WHERE id = ?').get(asset.record_id);
+    const project = record ? getProject(record.project_code) : null;
+    if (!project || !projectPermissions(user, project).canAccess) return fail(res, 403, '无权访问该图片');
+  } else {
+    return fail(res, 404, '图片不存在');
+  }
+  const file = path.join(UPLOAD_DIR, filename);
+  if (!fs.existsSync(file)) return fail(res, 404, '图片不存在');
+  res.sendFile(file, { maxAge: '1d' });
+});
 
 // Casdoor 公共配置（不含密钥）、回调与退出登录
 app.get('/api/auth/config', (req, res) => res.json(casdoorConfig(req, res)));
@@ -272,11 +298,15 @@ app.get('/api/dashboard', async (req, res) => {
     if (onlyCode && project.code !== onlyCode) continue;
     const perm = projectPermissions(user, project);
     if (!perm.canAccess) continue;
-    const canAll = perm.canViewAll && featureEnabled(user, project, 'timeline.product_feature.read.all');
-    const canMine = perm.writable.length > 0 && featureEnabled(user, project, 'record.product_feature.read.mine');
-    const records = canAll
-      ? allRecords.filter(record => record.project_code === project.code)
-      : (canMine ? allRecords.filter(record => record.project_code === project.code && record.author_id === user.id) : []);
+    const allReadableTypes = new Set(RECORD_TYPE_KEYS.filter(type =>
+      perm.canViewAll && featureEnabled(user, project, `timeline.${type}.read.all`)));
+    const mineReadableTypes = new Set(RECORD_TYPE_KEYS.filter(type =>
+      perm.writable.length > 0 && featureEnabled(user, project, `record.${type}.read.mine`)));
+    const records = allRecords.filter(record => record.project_code === project.code && (
+      allReadableTypes.has(record.type) ||
+      (mineReadableTypes.has(record.type) && record.author_id === user.id)
+    ));
+    const canAll = allReadableTypes.size > 0;
     const canViewReports = perm.canViewReports && featureEnabled(user, project, 'report.view');
     const reports = canViewReports ? allReports.filter(report => report.project_code === project.code) : [];
     visibleRecords.push(...records);
@@ -534,9 +564,13 @@ app.put('/api/projects/:code/grants', async (req, res) => {
   res.json({ ok: true, projectCode: project.code, userId: targetId, capabilities: clean, expiresAt });
 });
 
-// techexcel 导入（KB-10～16）：管理员上传导出 CSV；同一文件默认不重复导入，规则调整后可强制重放
-app.post('/api/admin/techexcel/import', express.raw({ type: () => true, limit: '100mb' }), async (req, res) => {
+// techexcel 导入（KB-10～16）：先完成管理员鉴权，再读取原始文件，避免匿名请求占用大块内存。
+app.post('/api/admin/techexcel/import', async (req, res, next) => {
   const user = await withAdmin(req, res); if (!user) return;
+  req.techexcelAdmin = user;
+  express.raw({ type: () => true, limit: '100mb' })(req, res, next);
+}, async (req, res) => {
+  const user = req.techexcelAdmin;
   if (!Buffer.isBuffer(req.body) || !req.body.length) return fail(res, 400, '请上传 techexcel 导出的 CSV 文件');
   const fileName = String(req.query.fileName || '').trim() || 'techexcel-export.csv';
   const force = String(req.query.force || '') === 'true';
@@ -566,6 +600,34 @@ app.get('/api/admin/techexcel/runs', async (req, res) => {
     errors: JSON.parse(run.errors || '[]')
   }));
   res.json({ runs });
+});
+
+// 预处理逐行留痕只供管理员核对，默认分页返回，避免一次性加载整批原始数据。
+app.get('/api/admin/techexcel/runs/:id/preprocess', async (req, res) => {
+  const user = await withAdmin(req, res); if (!user) return;
+  const runId = Number(req.params.id);
+  if (!Number.isInteger(runId) || runId < 1) return fail(res, 400, '导入批次编号无效');
+  const run = db.prepare('SELECT id, input_file, rules_version, preprocess_version, status FROM sync_runs WHERE id = ?').get(runId);
+  if (!run) return fail(res, 404, '导入批次不存在');
+  const page = Math.max(1, Number(req.query.page) || 1);
+  const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize) || 50));
+  const status = String(req.query.status || '').trim();
+  const where = status ? 'WHERE sync_run_id = ? AND status = ?' : 'WHERE sync_run_id = ?';
+  const params = status ? [runId, status] : [runId];
+  const total = db.prepare(`SELECT COUNT(*) AS count FROM techexcel_preprocess_rows ${where}`).get(...params).count;
+  const rows = db.prepare(`SELECT row_number, source_json, normalized_json, status, errors_json, warnings_json, created_at
+    FROM techexcel_preprocess_rows ${where} ORDER BY row_number LIMIT ? OFFSET ?`)
+    .all(...params, pageSize, (page - 1) * pageSize)
+    .map(row => ({
+      rowNumber: row.row_number,
+      source: JSON.parse(row.source_json || '{}'),
+      normalized: JSON.parse(row.normalized_json || '{}'),
+      status: row.status,
+      errors: JSON.parse(row.errors_json || '[]'),
+      warnings: JSON.parse(row.warnings_json || '[]'),
+      createdAt: row.created_at
+    }));
+  res.json({ run, rows, total, page, pageSize });
 });
 
 app.get('/api/admin/techexcel/rules', async (req, res) => {
@@ -788,6 +850,12 @@ app.get('/api/projects/:code/records', async (req, res) => {
     : (type === 'all'
       ? db.prepare('SELECT * FROM records WHERE project_code = ? AND author_id = ?').all(ctx.project.code, user.id)
       : db.prepare('SELECT * FROM records WHERE project_code = ? AND type = ? AND author_id = ?').all(ctx.project.code, type, user.id));
+  const readableAllTypes = new Set(RECORD_TYPE_KEYS.filter(key =>
+    ctx.perm.canViewAll && featureEnabled(user, ctx.project, `timeline.${key}.read.all`)));
+  const readableMineTypes = new Set(RECORD_TYPE_KEYS.filter(key =>
+    ctx.perm.writable.length > 0 && featureEnabled(user, ctx.project, `record.${key}.read.mine`)));
+  const scopedBase = base.filter(record =>
+    readableAllTypes.has(record.type) || (readableMineTypes.has(record.type) && record.author_id === user.id));
 
   const section = String(req.query.section || '').trim();
   const taskId = String(req.query.taskId || '').trim();
@@ -800,7 +868,7 @@ app.get('/api/projects/:code/records', async (req, res) => {
   const page = Math.max(1, Number(req.query.page) || 1);
   const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize) || 50));
 
-  let rows = base;
+  let rows = scopedBase;
   if (mine) rows = rows.filter(record => record.author_id === user.id);
   if (section) rows = rows.filter(record => record.section === section);
   if (taskId) rows = rows.filter(record => String(record.task_id || '') === taskId);
@@ -1052,7 +1120,19 @@ app.post('/api/reports/generate', async (req, res) => {
     const existing = db.prepare('SELECT * FROM reports WHERE id = ?').get(existingId);
     if (existing) return res.json(existing);
   }
-  const all = db.prepare("SELECT * FROM records WHERE type = 'product_feature' ORDER BY created_at ASC").all().map(rowToRecord);
+  const visibleProjectCodes = new Set();
+  for (const project of getProjects()) {
+    if (project.code === ctx.project.code) {
+      visibleProjectCodes.add(project.code);
+      continue;
+    }
+    const perm = projectPermissions(user, project);
+    if (user.isAdmin || (perm.canViewAll && featureEnabled(user, project, 'timeline.product_feature.read.all'))) {
+      visibleProjectCodes.add(project.code);
+    }
+  }
+  const all = db.prepare("SELECT * FROM records WHERE type = 'product_feature' ORDER BY created_at ASC")
+    .all().filter(record => visibleProjectCodes.has(record.project_code)).map(rowToRecord);
   const current = all.filter(record => record.project_code === ctx.project.code);
   if (!current.length) return fail(res, 409, '本项目还没有产品特征记录，请先提交');
   const result = await generateReport(ctx.project, current, all);

@@ -41,6 +41,10 @@ const users = ref([]);
 const aliasSelection = ref({});
 const aliasKeyword = ref('');
 const aliasOnlyRelevant = ref(true);
+const selectedRun = ref(null);
+const preprocessRows = ref([]);
+const preprocessTotal = ref(0);
+const preprocessLoading = ref(false);
 
 const visibleAliases = computed(() => {
   const keyword = aliasKeyword.value.trim().toLowerCase();
@@ -50,6 +54,9 @@ const visibleAliases = computed(() => {
     .sort((a, b) => b.taskCount - a.taskCount || a.raw_name.localeCompare(b.raw_name, 'zh-Hans-CN'));
 });
 const pendingAliasCount = computed(() => aliases.value.filter(alias => !alias.user_id).length);
+const previewFields = value => Object.entries(value || {}).slice(0, 5)
+  .map(([key, field]) => `${key}=${String(field ?? '').replace(/\s+/g, ' ').slice(0, 28)}`)
+  .join(' · ');
 
 const summary = computed(() => {
   const result = lastResult.value;
@@ -57,7 +64,9 @@ const summary = computed(() => {
   if (result.duplicated) return result.message;
   const tasks = result.dryRun ? result.tasks : result.inserted + result.updated;
   const skipped = result.dryRun ? result.skipped.length : result.skippedCount;
-  return `${result.dryRun ? '试运行' : '导入'}：任务 ${tasks} 条（新增 ${result.dryRun ? '—' : result.inserted} / 更新 ${result.dryRun ? '—' : result.updated}），跳过 ${skipped} 条，未匹配姓名 ${result.unmatchedAssignees.length} 个，规则版本 ${result.rulesVersion}`;
+  const preprocess = result.preprocessStats;
+  const preprocessText = preprocess ? `，预处理通过 ${preprocess.accepted} 条，警告 ${preprocess.warnings} 条` : '';
+  return `${result.dryRun ? '试运行' : '导入'}：任务 ${tasks} 条（新增 ${result.dryRun ? '—' : result.inserted} / 更新 ${result.dryRun ? '—' : result.updated}），项目 ${result.dryRun ? '—' : `新增 ${result.projectInserted} / 更新 ${result.projectUpdated}`}，跳过 ${skipped} 条${preprocessText}，未匹配姓名 ${result.unmatchedAssignees.length} 个，规则版本 ${result.rulesVersion}`;
 });
 const skippedBuckets = computed(() => {
   const groups = new Map();
@@ -104,6 +113,19 @@ async function runImport(force = false) {
     }
   } catch (e) { error.value = e.message; }
   finally { busy.value = false; }
+}
+
+async function inspectPreprocess(run) {
+  selectedRun.value = run;
+  preprocessRows.value = [];
+  preprocessTotal.value = 0;
+  preprocessLoading.value = true;
+  try {
+    const result = await api.techExcelPreprocessRows(run.id, { pageSize: 50 });
+    preprocessRows.value = result.rows;
+    preprocessTotal.value = result.total;
+  } catch (e) { error.value = e.message; }
+  finally { preprocessLoading.value = false; }
 }
 
 async function saveRules() {
@@ -160,11 +182,39 @@ const formatTime = value => value ? new Date(value).toLocaleString('zh-CN') : '�
       <div v-if="summary" class="import-summary">
         <strong>{{ summary }}</strong>
         <span v-if="skippedBuckets">{{ skippedBuckets }}</span>
+        <span v-if="lastResult?.sourceColumns?.length">源字段 {{ lastResult.sourceColumns.length }} 个<span v-if="lastResult.extraColumns?.length">，发现新增源字段：{{ lastResult.extraColumns.join('、') }}</span></span>
       </div>
       <div v-if="lastResult?.unmatchedAssignees?.length" class="unmatched-list">
         <span class="muted">未匹配姓名：</span>
         <span v-for="item in lastResult.unmatchedAssignees.slice(0, 20)" :key="item.rawName" class="tag tag-gray">{{ item.rawName }}</span>
         <span v-if="lastResult.unmatchedAssignees.length > 20" class="muted">等 {{ lastResult.unmatchedAssignees.length }} 个</span>
+      </div>
+    </section>
+
+    <section v-if="selectedRun" class="panel">
+      <div class="panel-head">
+        <div>
+          <div class="section-eyebrow">PREPROCESS AUDIT</div>
+          <h2>原始行与预处理结果</h2>
+          <p class="muted">批次 #{{ selectedRun.id }} · {{ selectedRun.input_file }} · 原始字段保留，后续字段确认后可在规则中映射。</p>
+        </div>
+        <span class="count-badge">{{ preprocessTotal }} 行</span>
+      </div>
+      <div v-if="preprocessLoading" class="empty-inline">正在加载预处理留痕…</div>
+      <div v-else-if="!preprocessRows.length" class="empty-inline">该批次没有预处理留痕，可能是试运行或旧版本导入。</div>
+      <div v-else class="preprocess-table-wrap">
+        <table class="tx-table preprocess-table">
+          <thead><tr><th>源行</th><th>状态</th><th>原始字段预览</th><th>规范化字段预览</th><th>校验信息</th></tr></thead>
+          <tbody>
+            <tr v-for="row in preprocessRows" :key="row.rowNumber">
+              <td>#{{ row.rowNumber }}</td>
+              <td><span :class="['tag', row.status === 'accepted' ? 'tag-green' : row.status === 'warning' ? 'tag-amber' : 'tag-danger']">{{ row.status === 'accepted' ? '通过' : row.status === 'warning' ? '警告' : '拒绝' }}</span></td>
+              <td class="preprocess-preview">{{ previewFields(row.source) }}</td>
+              <td class="preprocess-preview">{{ previewFields(row.normalized) }}</td>
+              <td class="preprocess-preview">{{ [...row.errors, ...row.warnings].map(item => item.field + '：' + item.message).join('；') || '—' }}</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
     </section>
 
@@ -179,17 +229,18 @@ const formatTime = value => value ? new Date(value).toLocaleString('zh-CN') : '�
       </div>
       <div v-if="!runs.length" class="empty-inline">还没有导入记录。</div>
       <table v-else class="tx-table">
-        <thead><tr><th>时间</th><th>文件</th><th>规则版本</th><th>新增</th><th>更新</th><th>跳过</th><th>未匹配姓名</th><th>状态</th></tr></thead>
+        <thead><tr><th>时间</th><th>文件</th><th>规则</th><th>项目</th><th>任务</th><th>跳过</th><th>预处理</th><th>状态</th><th></th></tr></thead>
         <tbody>
           <tr v-for="run in runs" :key="run.id">
             <td>{{ formatTime(run.finished_at || run.started_at) }}</td>
             <td class="cell-file">{{ run.input_file }}</td>
-            <td>v{{ run.rules_version }}</td>
-            <td>{{ run.inserted }}</td>
-            <td>{{ run.updated }}</td>
+            <td>v{{ run.rules_version }} / p{{ run.preprocess_version || 1 }}</td>
+            <td>+{{ run.project_inserted || 0 }} / {{ run.project_updated || 0 }}</td>
+            <td>+{{ run.inserted }} / {{ run.updated }}</td>
             <td>{{ run.skipped }}</td>
-            <td>{{ run.unmatched_assignees.length }}</td>
+            <td>逐行留痕 <small class="run-subnote">未匹配 {{ run.unmatched_assignees.length }}</small></td>
             <td><span :class="['tag', run.status === 'success' ? 'tag-green' : 'tag-danger']">{{ run.status === 'success' ? '成功' : '失败' }}</span></td>
+            <td class="cell-action"><button class="btn btn-mini" @click.stop="inspectPreprocess(run)">查看</button></td>
           </tr>
         </tbody>
       </table>
@@ -310,6 +361,10 @@ const formatTime = value => value ? new Date(value).toLocaleString('zh-CN') : '�
 .tx-table select { min-height: 32px; padding: 4px 8px; border: 1px solid #dce3ed; border-radius: 8px; background: #fff; color: var(--ink); }
 .cell-file { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cell-action { text-align: right; }
+.run-subnote { display: block; color: var(--faint); font-size: 10px; }
+.preprocess-table-wrap { overflow-x: auto; }
+.preprocess-table { min-width: 980px; }
+.preprocess-preview { max-width: 360px; color: #60708a; font-size: 11px; line-height: 1.6; }
 .rule-notes { margin: 0 0 12px; padding-left: 18px; color: #5f6f87; font-size: 11px; line-height: 1.7; }
 .rule-mode { margin-bottom: 14px; }
 .rule-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }

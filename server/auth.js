@@ -7,7 +7,19 @@ const CASDOOR_CLIENT_ID = process.env.CASDOOR_CLIENT_ID || '';
 const CASDOOR_CLIENT_SECRET = process.env.CASDOOR_CLIENT_SECRET || '';
 const CASDOOR_ORGANIZATION = process.env.CASDOOR_ORGANIZATION || 'corp-users';
 const CASDOOR_ADMIN_ROLE = process.env.CASDOOR_ADMIN_ROLE || '';
-const SESSION_SECRET = process.env.SESSION_SECRET || CASDOOR_CLIENT_SECRET || 'project-records-dev-secret';
+const CASDOOR_CONFIGURED = !!(CASDOOR_CLIENT_ID && CASDOOR_CLIENT_SECRET && CASDOOR_SERVER);
+const configuredSessionSecret = String(process.env.SESSION_SECRET || '').trim();
+const isProduction = String(process.env.NODE_ENV || '').trim().toLowerCase() === 'production';
+// A public, fixed fallback makes every deployment able to forge session cookies.
+// Casdoor's client secret is deployment-specific and is safe as a compatibility
+// fallback when Casdoor is enabled. Local mock mode gets an ephemeral secret so
+// development remains convenient without shipping a shared default.
+const SESSION_SECRET = configuredSessionSecret
+  || (CASDOOR_CONFIGURED ? CASDOOR_CLIENT_SECRET : '')
+  || (!isProduction ? crypto.randomBytes(32).toString('base64url') : '');
+if (!SESSION_SECRET || SESSION_SECRET === 'project-records-dev-secret') {
+  throw new Error('必须配置安全的 SESSION_SECRET（生产环境必填）');
+}
 const SESSION_COOKIE = 'project_records_session';
 const STATE_COOKIE = 'project_records_oauth_state';
 const SESSION_MAX_AGE = 7 * 24 * 60 * 60 * 1000;
@@ -95,8 +107,15 @@ export function casdoorConfig(req, res) {
 
 function assertState(req) {
   const expected = parseCookies(req)[STATE_COOKIE];
-  const actual = req.query?.state || req.body?.state;
-  if (actual && expected && actual !== expected) throw new Error('OAuth state 校验失败');
+  const actual = req.query?.state ?? req.body?.state;
+  if (typeof expected !== 'string' || !expected || typeof actual !== 'string' || !actual) {
+    throw new Error('OAuth state 缺失');
+  }
+  const expectedBuffer = Buffer.from(expected, 'utf8');
+  const actualBuffer = Buffer.from(actual, 'utf8');
+  if (expectedBuffer.length !== actualBuffer.length || !crypto.timingSafeEqual(expectedBuffer, actualBuffer)) {
+    throw new Error('OAuth state 校验失败');
+  }
 }
 
 export function createSessionValue(user, maxAge = SESSION_MAX_AGE) {
@@ -162,14 +181,17 @@ async function exchangeCode(code, redirectUri) {
 
 async function fetchCasdoorProfile(accessToken) {
   const r = await fetch(`${CASDOOR_SERVER}/api/userinfo`, {
-    headers: { Authorization: `Bearer ${accessToken}` }
+    headers: { Authorization: `Bearer ${accessToken}` },
+    signal: AbortSignal.timeout(CASDOOR_TIMEOUT_MS)
   });
   if (r.ok) {
     const data = await r.json().catch(() => ({}));
     if (data.sub || data.id || data.name) return data;
   }
   for (const key of ['accessToken', 'access_token']) {
-    const acc = await fetch(`${CASDOOR_SERVER}/api/get-account?${key}=${encodeURIComponent(accessToken)}`);
+    const acc = await fetch(`${CASDOOR_SERVER}/api/get-account?${key}=${encodeURIComponent(accessToken)}`, {
+      signal: AbortSignal.timeout(CASDOOR_TIMEOUT_MS)
+    });
     if (!acc.ok) continue;
     const data = await acc.json().catch(() => ({}));
     if (data.sub || data.id || data.name || data.owner) return data;

@@ -111,6 +111,8 @@ try {
   assert.deepEqual(swCtx.data.projects[0].writable, ['software']);
   assert.equal(swCtx.data.projects[0].canViewAll, false);
   assert.equal(swCtx.data.projects[0].features['record.product_feature.write'], true);
+  assert.equal(swCtx.data.projects[0].ownerBinding.status, 'incomplete');
+  assert.ok(swCtx.data.projects[0].ownerBinding.missingRoles.includes('structure'));
 
   const pmCtx = await call('/api/context', { user: 'pm' });
   assert.equal(pmCtx.data.projects[0].canViewAll, true);
@@ -148,13 +150,14 @@ try {
   assert.equal(stolen.status, 400);
   const withImage = await call('/api/records', { user: 'sw', method: 'POST', body: { projectCode: 'PRJ-001', section: 'software', content: '截图记录', images: [uploaded.data.path] } });
   assert.equal(withImage.status, 201);
-  assert.equal((await fetch(`${BASE}${uploaded.data.path}`)).status, 200);
+  assert.equal((await fetch(`${BASE}${uploaded.data.path}`)).status, 401);
+  assert.equal((await fetch(`${BASE}${uploaded.data.path}`, { headers: { 'X-Userid': 'sw' } })).status, 200);
   assert.equal((await call(`/api/records/${withImage.data.id}`, { user: 'sw', method: 'DELETE' })).status, 200);
-  assert.equal((await fetch(`${BASE}${uploaded.data.path}`)).status, 404);
+  assert.equal((await fetch(`${BASE}${uploaded.data.path}`, { headers: { 'X-Userid': 'sw' } })).status, 404);
 
   const pending = await call('/api/images', { user: 'sw', method: 'POST', body: { data: png } });
   assert.equal((await call(`/api/images/${pending.data.token}`, { user: 'sw', method: 'DELETE' })).status, 200);
-  assert.equal((await fetch(`${BASE}${pending.data.path}`)).status, 404);
+  assert.equal((await fetch(`${BASE}${pending.data.path}`, { headers: { 'X-Userid': 'sw' } })).status, 404);
 
   // 功能关闭后写接口拒绝，恢复后可用
   const flag = await call('/api/admin/features/record.product_feature.write', {

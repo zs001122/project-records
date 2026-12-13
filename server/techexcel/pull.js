@@ -62,8 +62,15 @@ export function pull({ file, buffer, fileName } = {}) {
 
   const positions = new Map(header.map((key, index) => [key, index]));
   const rows = [];
+  const rawRows = [];
   for (let i = 1; i < table.length; i++) {
     const cells = table[i];
+    const raw = {};
+    for (let column = 0; column < header.length; column++) {
+      const key = header[column];
+      if (key) raw[key] = String(cells[column] ?? '');
+    }
+    rawRows.push({ rowNumber: i + 1, raw });
     const row = {};
     for (const key of SOURCE_COLUMN_KEYS) {
       const index = positions.get(key);
@@ -71,5 +78,5 @@ export function pull({ file, buffer, fileName } = {}) {
     }
     rows.push(row);
   }
-  return { name: source.name, buffer: source.buffer, header, extraColumns: extra, rows };
+  return { name: source.name, buffer: source.buffer, header, extraColumns: extra, rows, rawRows };
 }

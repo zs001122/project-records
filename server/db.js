@@ -29,7 +29,10 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS projects (
     code TEXT PRIMARY KEY,
     name TEXT NOT NULL,
-    owners TEXT NOT NULL
+    owners TEXT NOT NULL,
+    source_system TEXT NOT NULL DEFAULT 'manual',
+    source_updated_at TEXT,
+    source_sync_run_id INTEGER
   );
   CREATE TABLE IF NOT EXISTS records (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -179,10 +182,13 @@ db.exec(`
     input_file TEXT NOT NULL DEFAULT '',
     file_sha256 TEXT NOT NULL DEFAULT '',
     rules_version INTEGER NOT NULL DEFAULT 0,
+    preprocess_version INTEGER NOT NULL DEFAULT 1,
     started_at TEXT NOT NULL,
     finished_at TEXT,
     inserted INTEGER NOT NULL DEFAULT 0,
     updated INTEGER NOT NULL DEFAULT 0,
+    project_inserted INTEGER NOT NULL DEFAULT 0,
+    project_updated INTEGER NOT NULL DEFAULT 0,
     skipped INTEGER NOT NULL DEFAULT 0,
     unmatched_assignees TEXT NOT NULL DEFAULT '[]',
     errors TEXT NOT NULL DEFAULT '[]',
@@ -190,6 +196,19 @@ db.exec(`
     actor_id TEXT NOT NULL DEFAULT ''
   );
   CREATE INDEX IF NOT EXISTS idx_sync_runs_source ON sync_runs(source, started_at);
+  CREATE TABLE IF NOT EXISTS techexcel_preprocess_rows (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sync_run_id INTEGER NOT NULL,
+    row_number INTEGER NOT NULL,
+    source_json TEXT NOT NULL,
+    normalized_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'accepted',
+    errors_json TEXT NOT NULL DEFAULT '[]',
+    warnings_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    UNIQUE(sync_run_id, row_number)
+  );
+  CREATE INDEX IF NOT EXISTS idx_techexcel_preprocess_run ON techexcel_preprocess_rows(sync_run_id, row_number);
 
   -- 清洗与重构规则的可调整项：代码默认为基线，库内配置覆盖默认值
   CREATE TABLE IF NOT EXISTS techexcel_rules (
@@ -334,6 +353,14 @@ ensureColumn('projects', 'techexcel_project_key', 'TEXT');
 ensureColumn('projects', 'techexcel_name', 'TEXT');
 ensureColumn('projects', 'business_unit', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('projects', 'archived', 'INTEGER NOT NULL DEFAULT 0');
+// 项目主数据来源与最近一次源端更新时间。手工创建项目默认为 manual，techexcel 导入写入 techexcel。
+ensureColumn('projects', 'source_system', "TEXT NOT NULL DEFAULT 'manual'");
+ensureColumn('projects', 'source_updated_at', 'TEXT');
+ensureColumn('projects', 'source_sync_run_id', 'INTEGER');
+// 导入留痕中单独记录项目变化，避免只看任务数量时误判项目绑定结果。
+ensureColumn('sync_runs', 'project_inserted', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('sync_runs', 'project_updated', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('sync_runs', 'preprocess_version', 'INTEGER NOT NULL DEFAULT 1');
 // 记录可关联一个 techexcel 任务（KB-14）
 ensureColumn('records', 'task_id', 'INTEGER');
 // 记录类型扩展（KB-20）：来源、标签；standard_refs 为阶段 1 标准库引用预留
@@ -399,15 +426,40 @@ export function validateProjectInput({ code, name }) {
 }
 
 export function getProjects() {
-  return db.prepare(`SELECT code, name, owners, techexcel_project_key, techexcel_name, business_unit, archived
+  return db.prepare(`SELECT code, name, owners, techexcel_project_key, techexcel_name, business_unit, archived,
+      source_system, source_updated_at, source_sync_run_id
     FROM projects ORDER BY code`).all()
     .map(p => ({ ...p, owners: JSON.parse(p.owners) }));
 }
 
 export function getProject(code) {
-  const row = db.prepare(`SELECT code, name, owners, techexcel_project_key, techexcel_name, business_unit, archived
+  const row = db.prepare(`SELECT code, name, owners, techexcel_project_key, techexcel_name, business_unit, archived,
+      source_system, source_updated_at, source_sync_run_id
     FROM projects WHERE code = ?`).get(code);
   return row ? { ...row, owners: JSON.parse(row.owners) } : null;
+}
+
+// 项目负责人绑定状态供管理端和后续同步流程复用。源文件当前没有六类负责人字段，
+// 因此导入项目会保持 incomplete，而不会猜测负责人；禁用或不存在的本地用户标为 stale。
+export function ownerBindingState(owners = {}) {
+  const missingRoles = [];
+  const staleRoles = [];
+  for (const section of SECTIONS) {
+    const owner = owners?.[section.key];
+    if (!owner || typeof owner.id !== 'string' || !owner.id.trim()) {
+      missingRoles.push(section.key);
+      continue;
+    }
+    const localUser = db.prepare('SELECT status FROM local_users WHERE id = ?').get(owner.id.trim());
+    if (!localUser || localUser.status !== 'active') staleRoles.push(section.key);
+  }
+  return {
+    status: missingRoles.length ? 'incomplete' : (staleRoles.length ? 'stale' : 'complete'),
+    missingRoles,
+    staleRoles,
+    boundCount: SECTIONS.length - missingRoles.length,
+    total: SECTIONS.length
+  };
 }
 
 export function createProject({ code, name, owners }) {

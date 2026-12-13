@@ -5,12 +5,28 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { preprocessRows } from '../server/techexcel/preprocess.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = 39500 + (process.pid % 400);
 const BASE = `http://127.0.0.1:${PORT}`;
 const DATA_DIR = `/tmp/project-records-techexcel-${process.pid}`;
 const NODE_BINARY = process.env.NODE_BINARY || process.execPath;
+
+// 预处理层允许未来业务字段通过配置映射，不要求立刻修改源数据契约。
+const preflight = preprocessRows([
+  { rowNumber: 2, raw: { 编码: ' p-001 ', 标题: ' 新字段标题 ', 项目代码ID: 'OLD' } }
+], {
+  preprocess: {
+    fieldMap: { 项目代码ID: '编码', 任务标题: '标题', ownerRole: '负责人角色' },
+    requiredFields: ['ownerRole'],
+    warnIfMissing: ['对应事业部']
+  }
+});
+assert.equal(preflight.rows[0]['项目代码ID'], 'p-001');
+assert.equal(preflight.rows[0]['任务标题'], '新字段标题');
+assert.equal(preflight.rows[0].ownerRole, '');
+assert.equal(preflight.stats.warnings, 1);
 
 const HEADER = [
   '项目代码ID', '项目代码名称', 'BugID', '任务标题', '任务分类', '任务状态', '任务负责人', '任务创建人',
@@ -199,6 +215,28 @@ try {
   assert.ok(first.data.runId > 0);
   assert.equal(first.data.cleanStats.emptyTitle, 1);
   assert.equal(first.data.cleanStats.badDate, 1);
+  assert.equal(first.data.projectInserted, 3);
+  assert.equal(first.data.projectUpdated, 0);
+  assert.equal(first.data.preprocessVersion, 1);
+  assert.ok(first.data.preprocessStats.accepted > 0);
+  assert.ok(first.data.sourceColumns.includes('项目代码ID'));
+  const preprocessPage = await call(`/api/admin/techexcel/runs/${first.data.runId}/preprocess`, { user: 'admin' });
+  assert.equal(preprocessPage.status, 200);
+  assert.ok(preprocessPage.data.total > 0);
+  assert.equal(preprocessPage.data.rows[0].status, 'accepted');
+  assert.ok(preprocessPage.data.rows[0].source['项目代码ID']);
+  assert.equal((await call(`/api/admin/techexcel/runs/${first.data.runId}/preprocess`, { user: 'outsider' })).status, 403);
+  const firstRunDb = new DatabaseSync(path.join(DATA_DIR, 'records.db'));
+  try {
+    const importedProject = firstRunDb.prepare(`SELECT source_system, source_updated_at, source_sync_run_id, owners
+      FROM projects WHERE code = ?`).get('1A2601');
+    assert.equal(importedProject.source_system, 'techexcel');
+    assert.equal(importedProject.source_updated_at, '2026-03-12T00:00:00');
+    assert.equal(importedProject.source_sync_run_id, first.data.runId);
+    assert.deepEqual(JSON.parse(importedProject.owners), {});
+  } finally {
+    firstRunDb.close();
+  }
   const skippedReasons = first.data.skipped.reduce((acc, item) => {
     acc[item.reason] = (acc[item.reason] || 0) + 1;
     return acc;
@@ -249,9 +287,12 @@ try {
   const replayed = await importFile('admin', { force: true });
   assert.equal(replayed.data.duplicated, false);
   assert.equal(replayed.data.rulesVersion, 2);
+  assert.equal(replayed.data.projectInserted, 0);
+  assert.equal(replayed.data.projectUpdated, 3);
   assert.equal((await call('/api/projects/1A2601/tasks', { user: 'admin' })).data.total, 4);
   const runs = await call('/api/admin/techexcel/runs', { user: 'admin' });
   assert.equal(runs.data.runs[0].rules_version, 2);
+  assert.equal(runs.data.runs[0].preprocess_version, 1);
   assert.ok(runs.data.runs.length >= 2);
 
   // 未匹配与离职姓名进 name_aliases，管理员指定映射后回填任务

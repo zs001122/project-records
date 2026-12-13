@@ -92,6 +92,27 @@ async function onSaved() {
       </div>
     </div>
 
+    <section class="workspace-summary">
+      <div class="workspace-summary-card workspace-summary-primary">
+        <span class="summary-kicker">01 · 先收集</span>
+        <strong>研发过程信息</strong>
+        <p>按项目和板块记录产品特征、问题、决策、测试及变更。</p>
+        <span class="summary-status"><i></i> 当前主线</span>
+      </div>
+      <div class="workspace-summary-card">
+        <span class="summary-kicker">02 · 要治理</span>
+        <strong>项目与人员绑定</strong>
+        <p>项目负责人来自平台人员数据，缺失和失效绑定需要补齐。</p>
+        <span class="summary-status summary-status-warn"><i></i> 持续完善</span>
+      </div>
+      <div class="workspace-summary-card">
+        <span class="summary-kicker">03 · 可追溯</span>
+        <strong>任务与来源</strong>
+        <p>TechExcel 任务作为只读镜像，记录保留任务、来源和审计信息。</p>
+        <span class="summary-status summary-status-muted"><i></i> 已预留扩展</span>
+      </div>
+    </section>
+
     <UiToolbar :search="filters.q" placeholder="搜索项目编码、名称或 techexcel 全名" @update:search="filters.q = $event">
       <template #filters>
         <select v-model="filters.owner">
@@ -148,8 +169,13 @@ async function onSaved() {
         >
           <div class="pc-top">
             <span class="project-code">{{ project.code }}</span>
-            <UiBadge v-if="project.canViewAll" tone="blue">管理视角</UiBadge>
-            <UiBadge v-else tone="gray">只读</UiBadge>
+            <span class="pc-badges">
+              <UiBadge v-if="project.canViewAll" tone="blue">管理视角</UiBadge>
+              <UiBadge v-else tone="gray">只读</UiBadge>
+              <UiBadge :tone="project.ownerBinding?.status === 'complete' ? 'green' : project.ownerBinding?.status === 'stale' ? 'red' : 'amber'">
+                {{ project.ownerBinding?.status === 'complete' ? '人员完整' : project.ownerBinding?.status === 'stale' ? '需复核' : '待补人员' }}
+              </UiBadge>
+            </span>
           </div>
           <h3>{{ project.name }}</h3>
           <div v-if="project.techexcelName && project.techexcelName !== project.name" class="pc-techexcel">{{ project.techexcelName }}</div>
@@ -220,3 +246,17 @@ async function onSaved() {
     </UiModal>
   </div>
 </template>
+
+<style scoped>
+.workspace-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 20px; }
+.workspace-summary-card { display: grid; gap: 6px; min-height: 142px; padding: 16px 17px; border: 1px solid var(--line); border-radius: 14px; background: rgba(255,255,255,.85); box-shadow: var(--shadow-card); }
+.workspace-summary-primary { border-color: #cad8fa; background: linear-gradient(135deg, #f3f6ff, #fff); }
+.summary-kicker { color: #7182a4; font-size: 10px; font-weight: 750; letter-spacing: .08em; }
+.workspace-summary-card strong { color: #30415f; font-size: 14px; }
+.workspace-summary-card p { margin: 0; min-height: 38px; color: var(--muted); font-size: 11px; line-height: 1.7; }
+.summary-status { display: inline-flex; align-items: center; gap: 6px; color: var(--success); font-size: 10px; font-weight: 650; }
+.summary-status i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.summary-status-warn { color: var(--warning); }
+.summary-status-muted { color: var(--faint); }
+@media (max-width: 900px) { .workspace-summary { grid-template-columns: 1fr; } .workspace-summary-card { min-height: 0; } }
+</style>

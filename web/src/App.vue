@@ -22,13 +22,28 @@ const redirecting = ref(false);
 const drawerOpen = ref(false);
 
 const canAdmin = computed(() => !!(ctx.value?.features?.['admin.project.manage'] || ctx.value?.features?.['admin.feature.manage']));
-const navItems = computed(() => [
-  { name: 'dashboard', label: '项目看板', icon: 'dashboard' },
-  { name: 'projects', label: '项目工作台', icon: 'folder' },
-  { name: 'standards', label: '评审标准', icon: 'book' },
-  { name: 'conclusions', label: '结论文档', icon: 'report' },
-  { name: 'guide', label: '采集指引', icon: 'guide' },
-  ...(canAdmin.value ? [{ name: 'admin', label: '角色与功能', icon: 'settings' }] : [])
+const navGroups = computed(() => [
+  {
+    label: '工作总览',
+    items: [
+      { name: 'dashboard', label: '项目总览', hint: '全局进展与数据', icon: 'dashboard' },
+      { name: 'projects', label: '项目工作台', hint: '项目、负责人、任务', icon: 'folder' }
+    ]
+  },
+  {
+    label: '研发沉淀',
+    items: [
+      { name: 'standards', label: '标准与条款', hint: '评审依据与引用', icon: 'book' },
+      { name: 'conclusions', label: '结论文档', hint: '审核后进入知识库', icon: 'report' }
+    ]
+  },
+  {
+    label: '管理与指引',
+    items: [
+      { name: 'guide', label: '采集规则', hint: '哪些信息进入平台', icon: 'guide' },
+      ...(canAdmin.value ? [{ name: 'admin', label: '治理设置', hint: '角色、功能、同步', icon: 'settings' }] : [])
+    ]
+  }
 ]);
 const currentProject = computed(() => {
   if (route.name !== 'project') return null;
@@ -102,21 +117,30 @@ onMounted(load);
       </div>
 
       <nav class="side-nav">
-        <div class="side-caption">工作区</div>
-        <button
-          v-for="item in navItems"
-          :key="item.name"
-          :class="['side-nav-item', { active: route.name === item.name || (item.name === 'projects' && route.name === 'project') }]"
-          @click="go(item.name)"
-        >
-          <AppIcon :name="item.icon" :size="16" />
-          {{ item.label }}
-        </button>
+        <div v-for="group in navGroups" :key="group.label" class="side-nav-group">
+          <div class="side-caption">{{ group.label }}</div>
+          <button
+            v-for="item in group.items"
+            :key="item.name"
+            :class="['side-nav-item', { active: route.name === item.name || (item.name === 'projects' && route.name === 'project') }]"
+            :title="item.hint"
+            @click="go(item.name)"
+          >
+            <AppIcon :name="item.icon" :size="16" />
+            <span class="side-nav-copy">
+              <strong>{{ item.label }}</strong>
+              <small>{{ item.hint }}</small>
+            </span>
+          </button>
+        </div>
       </nav>
 
       <div class="sidebar-note">
-        <div class="sidebar-note-title">研发过程信息收集</div>
-        <div class="sidebar-note-text">项目、任务与产品特征统一沉淀，支持按板块授权填写与风险分析。</div>
+        <div class="sidebar-note-kicker">当前阶段</div>
+        <div class="sidebar-note-title">采集与基础治理</div>
+        <div class="sidebar-note-text">先把项目、人员、任务和研发过程信息收集清楚，再逐步扩展评审与知识复用。</div>
+        <div class="sidebar-progress"><span style="width: 42%"></span></div>
+        <div class="sidebar-note-foot"><span>一期</span><span>持续建设</span></div>
       </div>
     </aside>
 
@@ -126,11 +150,12 @@ onMounted(load);
           <AppIcon name="menu" :size="18" />
         </button>
         <div class="breadcrumb">
-          <span>工作台</span>
+          <span class="breadcrumb-root">GVS 研发知识库</span>
           <span>/</span>
           <strong>{{ pageTitle }}</strong>
         </div>
         <div class="topbar-right" v-if="ctx">
+          <span class="phase-chip"><i></i>采集与基础治理</span>
           <span v-if="ctx.user.isAdmin" class="tag tag-green">管理员</span>
           <button class="btn btn-secondary btn-mini" @click="mcpOpen = true">MCP 接入</button>
           <div class="user-profile">

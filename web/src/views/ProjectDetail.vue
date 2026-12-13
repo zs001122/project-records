@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { api } from '../api.js';
-import { route, updateQuery } from '../router.js';
+import { route, navigate, updateQuery } from '../router.js';
 import RecordEditor from '../components/RecordEditor.vue';
 import Timeline from '../components/Timeline.vue';
 import ReportPanel from '../components/ReportPanel.vue';
@@ -33,6 +33,7 @@ const editorTypes = computed(() => writableRecordTypes(props.project));
 const readableTypes = computed(() => readableRecordTypes(props.project));
 
 const tabs = computed(() => [
+  { key: 'overview', label: '项目概览' },
   ...(canMine.value ? [{ key: 'mine', label: '我的板块' }] : []),
   ...(canTimeline.value ? [{ key: 'timeline', label: '项目时间轴' }] : []),
   ...(canTasks.value ? [{ key: 'tasks', label: '项目任务' }] : []),
@@ -49,6 +50,50 @@ const writableSections = computed(() => (props.project?.writable || [])
   .map(key => props.sections.find(section => section.key === key)).filter(Boolean));
 const sectionLabel = key => props.sections.find(section => section.key === key)?.label || key;
 const ownersOf = computed(() => Object.values(props.project?.owners || {}).filter(Boolean));
+const ownerBinding = computed(() => props.project?.ownerBinding || {
+  status: 'incomplete', boundCount: ownersOf.value.length, total: 6, missingRoles: []
+});
+const bindingMeta = computed(() => ({
+  complete: { label: '绑定完整', tone: 'green', detail: '六类负责人均已匹配' },
+  incomplete: { label: '待补负责人', tone: 'amber', detail: '项目人员绑定尚未完成' },
+  stale: { label: '需要复核', tone: 'red', detail: '存在停用或失效账号' }
+}[ownerBinding.value.status] || { label: '待确认', tone: 'gray', detail: '等待人员主数据同步' }));
+const overviewModules = computed(() => [
+  {
+    key: 'mine', icon: 'edit', title: '研发过程采集',
+    description: canMine.value ? '填写本板块记录，保留过程事实和处理依据。' : '当前账号暂无可填写板块。',
+    meta: canMine.value ? '可填写' : '待授权', tone: canMine.value ? 'green' : 'gray', tab: canMine.value ? 'mine' : ''
+  },
+  {
+    key: 'timeline', icon: 'report', title: '项目时间轴',
+    description: canTimeline.value ? '按类型、板块、任务和时间查看项目记录。' : '项目整体时间轴尚未对当前账号开放。',
+    meta: canTimeline.value ? '可查看' : '未开放', tone: canTimeline.value ? 'blue' : 'gray', tab: canTimeline.value ? 'timeline' : ''
+  },
+  {
+    key: 'tasks', icon: 'task', title: '任务与数据源',
+    description: canTasks.value ? '查看 TechExcel 任务镜像和最近同步状态。' : '任务镜像尚未对当前账号开放。',
+    meta: canTasks.value ? '只读镜像' : '未开放', tone: canTasks.value ? 'purple' : 'gray', tab: canTasks.value ? 'tasks' : ''
+  },
+  {
+    key: 'links', icon: 'link', title: '协同资料',
+    description: '登记项目表格、进度台账等外部资料入口，避免重复维护。',
+    meta: '已预留', tone: 'gray', tab: 'links'
+  },
+  {
+    key: 'standards', icon: 'book', title: '标准与条款',
+    description: '后续在记录和评审结论中引用具体标准条款。',
+    meta: '已启用', tone: 'blue', route: 'standards'
+  },
+  {
+    key: 'conclusions', icon: 'report', title: '结论与知识沉淀',
+    description: '审核通过的风险、评审和复盘结论进入知识资产。',
+    meta: '已启用', tone: 'purple', route: 'conclusions'
+  }
+]);
+function openOverviewModule(item) {
+  if (item.route) return navigate({ name: item.route });
+  if (item.tab) setTab(item.tab);
+}
 const appendSection = ref(props.project?.writable[0] || 'manager');
 const activeSection = ref(props.project?.writable[0] || '');
 const editing = ref(null);
@@ -228,9 +273,57 @@ async function createConclusion(record) {
           <span class="muted">{{ ownersOf.length ? `${ownersOf.length} 位负责人` : '尚未指定负责人' }}</span>
         </div>
       </div>
+      <div class="project-meta-strip">
+        <div class="project-meta-item">
+          <span class="meta-label">项目人员绑定</span>
+          <span class="meta-value"><UiBadge :tone="bindingMeta.tone">{{ bindingMeta.label }}</UiBadge><small>{{ ownerBinding.boundCount || 0 }}/{{ ownerBinding.total || 6 }} 个角色</small></span>
+        </div>
+        <div class="project-meta-item">
+          <span class="meta-label">数据来源</span>
+          <span class="meta-value">{{ project.sourceSystem === 'techexcel' ? 'TechExcel 原始导入' : '平台维护' }}</span>
+        </div>
+        <div class="project-meta-item">
+          <span class="meta-label">当前权限</span>
+          <span class="meta-value">{{ canTimeline ? '可查看项目记录' : canMine ? '可填写所属板块' : '受限查看' }}</span>
+        </div>
+      </div>
     </section>
 
     <UiTabs :items="tabs" :model-value="tab" @update:modelValue="setTab" />
+
+    <section v-if="tab === 'overview'" class="project-overview">
+      <div class="overview-intro">
+        <div>
+          <div class="eyebrow">PROJECT OPERATING MAP</div>
+          <h2>从项目事实采集到知识沉淀</h2>
+          <p class="muted">当前主线是研发过程信息收集和基础治理，标准与结论文档已接入，后续评审、指标和企微采集继续沿用同一项目上下文。</p>
+        </div>
+        <UiBadge :tone="bindingMeta.tone">{{ bindingMeta.detail }}</UiBadge>
+      </div>
+      <div class="overview-module-grid">
+        <button
+          v-for="item in overviewModules"
+          :key="item.key"
+          :class="['overview-module', { disabled: !item.tab && !item.route }]"
+          :disabled="!item.tab && !item.route"
+          @click="openOverviewModule(item)"
+        >
+          <div class="overview-module-top">
+            <span :class="['overview-module-icon', `overview-module-icon-${item.tone}`]"><AppIcon :name="item.icon" :size="17" /></span>
+            <UiBadge :tone="item.tone">{{ item.meta }}</UiBadge>
+          </div>
+          <strong>{{ item.title }}</strong>
+          <span>{{ item.description }}</span>
+          <span v-if="item.tab || item.route" class="overview-module-link">进入模块 <AppIcon name="right" :size="12" /></span>
+          <span v-else class="overview-module-link muted">等待后续开放</span>
+        </button>
+      </div>
+      <div class="overview-next-step">
+        <div class="next-step-icon"><AppIcon name="guide" :size="16" /></div>
+        <div><strong>建议的下一步</strong><p>先完成项目负责人绑定，再从对应板块提交第一条过程记录。项目经理可在时间轴中补充跨板块信息。</p></div>
+        <button class="btn btn-secondary btn-mini" @click="navigate({ name: 'guide' })">查看采集规则</button>
+      </div>
+    </section>
 
     <template v-if="tab === 'mine' || tab === 'timeline'">
       <section class="panel">
@@ -411,7 +504,35 @@ async function createConclusion(record) {
 .project-header-title { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 6px 0; }
 .project-header-title h1 { margin: 0; font-size: 24px; }
 .detail-owners { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.project-meta-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; margin-top: 22px; border: 1px solid #e3e9f4; border-radius: 12px; background: #e3e9f4; overflow: hidden; }
+.project-meta-item { display: grid; gap: 5px; padding: 12px 14px; background: rgba(255,255,255,.7); }
+.meta-label { color: var(--faint); font-size: 10px; }
+.meta-value { display: flex; align-items: center; gap: 7px; color: #40516e; font-size: 12px; font-weight: 650; }
+.meta-value small { color: var(--muted); font-size: 10px; font-weight: 500; }
+.project-overview { display: grid; gap: 16px; }
+.overview-intro { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; padding: 4px 2px 5px; }
+.overview-intro h2 { margin: 0 0 4px; font-size: 20px; }
+.overview-intro p { margin: 0; }
+.overview-module-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.overview-module { display: grid; min-height: 176px; align-content: start; gap: 10px; padding: 17px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--ink); box-shadow: var(--shadow-card); text-align: left; cursor: pointer; transition: border-color .15s, transform .15s, box-shadow .15s; }
+.overview-module:hover:not(:disabled) { border-color: var(--primary-border); box-shadow: 0 9px 24px rgba(23,43,77,.08); transform: translateY(-2px); }
+.overview-module:disabled { cursor: default; opacity: .72; }
+.overview-module-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.overview-module-icon { display: grid; width: 32px; height: 32px; place-items: center; border-radius: 10px; background: var(--primary-soft); color: var(--primary); }
+.overview-module-icon-green { background: var(--success-soft); color: var(--success); }
+.overview-module-icon-purple { background: var(--purple-soft); color: var(--purple); }
+.overview-module-icon-gray { background: #f0f3f8; color: #78869a; }
+.overview-module > strong { font-size: 14px; }
+.overview-module > span:not(.overview-module-link) { min-height: 38px; color: var(--muted); font-size: 11px; line-height: 1.7; }
+.overview-module-link { display: inline-flex; align-items: center; gap: 5px; color: var(--primary); font-size: 11px; font-weight: 650; }
+.overview-next-step { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border: 1px solid #dce7fb; border-radius: 13px; background: linear-gradient(90deg, #f4f7ff, #fbfcff); }
+.next-step-icon { display: grid; width: 32px; height: 32px; flex: 0 0 32px; place-items: center; border-radius: 9px; background: #e1eaff; color: var(--primary); }
+.overview-next-step strong { color: #354d80; font-size: 12px; }
+.overview-next-step p { margin: 3px 0 0; color: var(--muted); font-size: 11px; }
+.overview-next-step .btn { margin-left: auto; flex: 0 0 auto; }
 .task-title { color: #2f4058; font-size: 13px; line-height: 1.5; white-space: pre-wrap; }
 .cell-date { white-space: nowrap; }
 .ui-tabs { margin-bottom: 18px; }
+@media (max-width: 900px) { .overview-module-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .project-meta-strip { grid-template-columns: 1fr; } }
+@media (max-width: 640px) { .overview-intro { flex-direction: column; } .overview-module-grid { grid-template-columns: 1fr; } .overview-next-step { align-items: flex-start; flex-wrap: wrap; } .overview-next-step .btn { margin-left: 44px; } }
 </style>

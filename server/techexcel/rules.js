@@ -28,7 +28,15 @@ export const DEFAULT_RULES = {
   window: { from: '2025-01-01', includeUnfinished: true },
   status: { doneStatuses: ['任务完成'] },
   priority: { normalize: false },
-  assignee: { resignedKeyword: '离职' }
+  assignee: { resignedKeyword: '离职' },
+  preprocess: {
+    fieldMap: {},
+    aliases: {},
+    trimStrings: true,
+    requiredFields: [],
+    warnIfMissing: [],
+    rejectOnError: false
+  }
 };
 
 export const RULE_SECTIONS = {
@@ -38,7 +46,8 @@ export const RULE_SECTIONS = {
   window: '导入窗口：from 之后有工时记录的任务 + 未完成任务',
   status: '任务状态：doneStatuses 中的状态视为已完成',
   priority: '优先级：normalize=false 时原值存储，不做归一化',
-  assignee: '负责人：resignedKeyword 命中的姓名不映射，只保留姓名快照'
+  assignee: '负责人：resignedKeyword 命中的姓名不映射，只保留姓名快照',
+  preprocess: '导入预处理：fieldMap 使用“业务字段:源字段”，并支持别名、必填字段、警告字段与错误处理策略；原始行会留痕'
 };
 
 const DEFAULT_VERSION = 1;

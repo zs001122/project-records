@@ -110,6 +110,7 @@ export const api = {
     headers: { 'Content-Type': 'application/octet-stream' }
   }),
   techExcelRuns: () => request('/api/admin/techexcel/runs'),
+  techExcelPreprocessRows: (runId, query = {}) => request(`/api/admin/techexcel/runs/${runId}/preprocess`, { query }),
   techExcelRules: () => request('/api/admin/techexcel/rules'),
   updateTechExcelRules: (rules) => request('/api/admin/techexcel/rules', json('PUT', { rules })),
   techExcelAliases: () => request('/api/admin/techexcel/aliases'),

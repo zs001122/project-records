@@ -3,9 +3,10 @@
 import { db } from '../db.js';
 import { pull } from './pull.js';
 import { cleanRows } from './clean.js';
+import { preprocessRows, PREPROCESS_VERSION } from './preprocess.js';
 import { reshapeRows } from './reshape.js';
 import { loadRules, rulesVersion } from './rules.js';
-import { fileSha256, findDuplicateRun, startRun, finishRun, loadImport, saveUnmatchedNames } from './load.js';
+import { fileSha256, findDuplicateRun, startRun, finishRun, loadImport, saveUnmatchedNames, savePreprocessRows } from './load.js';
 
 function loadMappingSources() {
   const users = db.prepare('SELECT id, display_name, status FROM local_users').all();
@@ -30,38 +31,56 @@ export async function runImport({ file, buffer, fileName, force = false, dryRun 
         sha256,
         rulesVersion: version,
         finishedAt: duplicate.finished_at,
+        projectInserted: duplicate.project_inserted || 0,
+        projectUpdated: duplicate.project_updated || 0,
+        preprocessVersion: duplicate.preprocess_version || PREPROCESS_VERSION,
         message: '该文件已导入过（SHA-256 相同），未重复写入；如需用调整后的规则重放，请选择强制导入'
       };
     }
   }
 
-  const cleaned = cleanRows(pulled.rows, rules);
-  const mapping = loadMappingSources();
-  const reshaped = reshapeRows(cleaned.rows, { rules, ...mapping });
-
-  const summary = {
-    duplicated: false,
-    dryRun,
-    file: pulled.name,
+  const runId = dryRun ? null : startRun({
+    fileName: pulled.name,
     sha256,
     rulesVersion: version,
-    extraColumns: pulled.extraColumns,
-    cleanStats: cleaned.stats,
-    projects: reshaped.projects.length,
-    tasks: reshaped.tasks.length,
-    skipped: reshaped.skipped,
-    unmatchedAssignees: reshaped.unmatchedAssignees
-  };
-  if (dryRun) return summary;
-
-  const runId = startRun({ fileName: pulled.name, sha256, rulesVersion: version, actorId });
+    preprocessVersion: PREPROCESS_VERSION,
+    actorId
+  });
   try {
-    const result = loadImport({ projects: reshaped.projects, tasks: reshaped.tasks });
+    const preprocessed = preprocessRows(pulled.rawRows || pulled.rows, rules);
+    const cleaned = cleanRows(preprocessed.rows, rules);
+    const mapping = loadMappingSources();
+    const reshaped = reshapeRows(cleaned.rows, { rules, ...mapping });
+    const preprocessSkipped = preprocessed.auditRows
+      .filter(row => row.status === 'rejected')
+      .map(row => ({ rowNumber: row.rowNumber, reason: 'preprocess_error', errors: row.errors }));
+    const skipped = [...preprocessSkipped, ...reshaped.skipped];
+    const summary = {
+      duplicated: false,
+      dryRun,
+      file: pulled.name,
+      sha256,
+      rulesVersion: version,
+      preprocessVersion: PREPROCESS_VERSION,
+      sourceColumns: pulled.header,
+      extraColumns: pulled.extraColumns,
+      preprocessStats: preprocessed.stats,
+      cleanStats: cleaned.stats,
+      projects: reshaped.projects.length,
+      tasks: reshaped.tasks.length,
+      skipped,
+      unmatchedAssignees: reshaped.unmatchedAssignees
+    };
+    if (dryRun) return summary;
+    savePreprocessRows(runId, preprocessed.auditRows);
+    const result = loadImport({ projects: reshaped.projects, tasks: reshaped.tasks, runId });
     const aliasesAdded = saveUnmatchedNames(reshaped.unmatchedAssignees);
     finishRun(runId, {
       inserted: result.inserted,
       updated: result.updated,
-      skipped: reshaped.skipped.length,
+      projectInserted: result.projectInserted,
+      projectUpdated: result.projectUpdated,
+      skipped: skipped.length,
       unmatched: reshaped.unmatchedAssignees
     });
     return {
@@ -69,7 +88,9 @@ export async function runImport({ file, buffer, fileName, force = false, dryRun 
       runId,
       inserted: result.inserted,
       updated: result.updated,
-      skippedCount: reshaped.skipped.length,
+      projectInserted: result.projectInserted,
+      projectUpdated: result.projectUpdated,
+      skippedCount: skipped.length,
       aliasesAdded
     };
   } catch (e) {

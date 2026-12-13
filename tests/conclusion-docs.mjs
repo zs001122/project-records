@@ -33,7 +33,7 @@ function seedUsers() {
     const insert = seed.prepare(`INSERT OR IGNORE INTO local_users
       (id, casdoor_sub, account_name, display_name, status, created_at, updated_at)
       VALUES (?, NULL, ?, ?, 'active', ?, ?)`);
-    for (const [id, name] of [['pm', '项目经理'], ['sw', '软件负责人'], ['hw', '硬件负责人'], ['pd', '产品经理']]) insert.run(id, id, name, t, t);
+    for (const [id, name] of [['pm', '项目经理'], ['sw', '软件负责人'], ['hw', '硬件负责人'], ['pd', '产品经理'], ['outsider', '非项目成员']]) insert.run(id, id, name, t, t);
   } finally { seed.close(); }
 }
 try {
@@ -57,6 +57,11 @@ try {
   });
   assert.equal(manual.status, 201, JSON.stringify(manual.data));
   assert.equal(manual.data.status, 'pending_review');
+  // 时间轴追加是独立能力，不能单独转化为结论文档审核权限。
+  assert.equal((await call('/api/projects/PRJ-001/grants', {
+    user: 'admin', method: 'PUT', body: { userId: 'hw', capabilities: ['timeline:append'] }
+  })).status, 200);
+  assert.equal((await call(`/api/conclusion-docs/${manual.data.id}/review`, { user: 'hw', method: 'PUT', body: { decision: 'approve' } })).status, 403);
   assert.equal((await call('/api/conclusion-docs?scope=archived', { user: 'sw' })).data.total, 0);
   assert.equal((await call('/api/conclusion-docs?scope=mine', { user: 'sw' })).data.total, 1);
   assert.equal((await call('/api/conclusion-docs?scope=review', { user: 'pm' })).data.total, 1);
@@ -87,6 +92,8 @@ try {
   assert.equal(archived.data.total, 1);
   assert.equal(archived.data.docs[0].canEdit, false);
   assert.equal((await call(`/api/conclusion-docs/${manual.data.id}`, { user: 'hw' })).status, 200);
+  assert.equal((await call('/api/conclusion-docs?scope=archived', { user: 'outsider' })).data.total, 0);
+  assert.equal((await call(`/api/conclusion-docs/${manual.data.id}`, { user: 'outsider' })).status, 403);
 
   // 评审结论记录生成结论文档，保留来源回链
   const reviewRecord = await call('/api/records', {
@@ -119,7 +126,7 @@ try {
   assert.equal((await call('/api/conclusion-docs/from-report', { user: 'sw', method: 'POST', body: { reportId: report.data.id } })).status, 403);
 
   // 非项目成员不能手工提交，审核留痕
-  assert.equal((await call('/api/conclusion-docs', { user: 'hw', method: 'POST', body: { projectCode: 'PRJ-001', title: '越权', content: '越权' } })).status, 403);
+  assert.equal((await call('/api/conclusion-docs', { user: 'outsider', method: 'POST', body: { projectCode: 'PRJ-001', title: '越权', content: '越权' } })).status, 403);
 
   // 作者被移出项目后，不能再查看或编辑该项目下的待审核文档
   assert.equal((await call('/api/projects', { user: 'admin', method: 'POST', body: { projectCode: 'PRJ-002', name: '权限回收项目', owners: { software: { id: 'sw', name: '软件负责人' } } } })).status, 201);
