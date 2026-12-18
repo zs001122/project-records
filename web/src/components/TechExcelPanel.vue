@@ -71,7 +71,13 @@ const summary = computed(() => {
 const skippedBuckets = computed(() => {
   const groups = new Map();
   for (const item of lastResult.value?.skipped || []) {
-    const key = item.reason === 'department_bucket' ? '部门桶' : '导入窗口外';
+    const key = item.reason === 'department_bucket'
+      ? '部门桶'
+      : item.reason === 'out_of_window'
+        ? '导入窗口外'
+        : item.reason === 'preprocess_error'
+          ? '预处理拒绝'
+          : '其他跳过';
     if (!groups.has(key)) groups.set(key, new Set());
     groups.get(key).add(item.projectCode);
   }
@@ -126,6 +132,12 @@ async function inspectPreprocess(run) {
     preprocessTotal.value = result.total;
   } catch (e) { error.value = e.message; }
   finally { preprocessLoading.value = false; }
+}
+
+function closePreprocess() {
+  selectedRun.value = null;
+  preprocessRows.value = [];
+  preprocessTotal.value = 0;
 }
 
 async function saveRules() {
@@ -198,7 +210,10 @@ const formatTime = value => value ? new Date(value).toLocaleString('zh-CN') : '�
           <h2>原始行与预处理结果</h2>
           <p class="muted">批次 #{{ selectedRun.id }} · {{ selectedRun.input_file }} · 原始字段保留，后续字段确认后可在规则中映射。</p>
         </div>
-        <span class="count-badge">{{ preprocessTotal }} 行</span>
+        <div class="panel-head-actions">
+          <span class="count-badge">{{ preprocessTotal }} 行</span>
+          <button class="btn btn-mini btn-ghost" @click="closePreprocess">关闭</button>
+        </div>
       </div>
       <div v-if="preprocessLoading" class="empty-inline">正在加载预处理留痕…</div>
       <div v-else-if="!preprocessRows.length" class="empty-inline">该批次没有预处理留痕，可能是试运行或旧版本导入。</div>

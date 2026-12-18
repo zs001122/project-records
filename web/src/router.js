@@ -6,6 +6,7 @@ const ROUTES = [
   { name: 'dashboard', pattern: /^\/dashboard$/ },
   { name: 'projects', pattern: /^\/projects$/ },
   { name: 'guide', pattern: /^\/guide$/ },
+  { name: 'inbox', pattern: /^\/inbox$/ },
   { name: 'standards', pattern: /^\/standards$/ },
   { name: 'conclusions', pattern: /^\/conclusions$/ },
   { name: 'project', pattern: /^\/projects\/([^/]+)$/, params: ['code'] },
@@ -46,6 +47,7 @@ export function buildHash({ name, params = {}, query = {} }) {
   let path = '/dashboard';
   if (name === 'projects') path = '/projects';
   else if (name === 'guide') path = '/guide';
+  else if (name === 'inbox') path = '/inbox';
   else if (name === 'standards') path = '/standards';
   else if (name === 'conclusions') path = '/conclusions';
   else if (name === 'project') path = `/projects/${encodeURIComponent(params.code)}`;

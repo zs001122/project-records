@@ -6,6 +6,7 @@ import ProjectList from './views/ProjectList.vue';
 import ProjectDetail from './views/ProjectDetail.vue';
 import ProjectDashboard from './views/ProjectDashboard.vue';
 import GuideView from './views/GuideView.vue';
+import IngestInbox from './views/IngestInbox.vue';
 import Standards from './views/Standards.vue';
 import ConclusionDocs from './views/ConclusionDocs.vue';
 import AdminPanel from './components/AdminPanel.vue';
@@ -27,7 +28,8 @@ const navGroups = computed(() => [
     label: '工作总览',
     items: [
       { name: 'dashboard', label: '项目总览', hint: '全局进展与数据', icon: 'dashboard' },
-      { name: 'projects', label: '项目工作台', hint: '项目、负责人、任务', icon: 'folder' }
+      { name: 'projects', label: '项目工作台', hint: '项目、负责人、任务', icon: 'folder' },
+      { name: 'inbox', label: '待归类消息', hint: '企微消息确认入库', icon: 'inbox' }
     ]
   },
   {
@@ -52,6 +54,7 @@ const currentProject = computed(() => {
 const pageTitle = computed(() => {
   if (route.name === 'dashboard') return '项目看板';
   if (route.name === 'guide') return '采集指引';
+  if (route.name === 'inbox') return '待归类消息';
   if (route.name === 'standards') return '评审标准库';
   if (route.name === 'conclusions') return '结论文档';
   if (route.name === 'admin') return '角色与功能';
@@ -176,6 +179,7 @@ onMounted(load);
         <template v-else-if="ctx">
           <ProjectDashboard v-if="route.name === 'dashboard'" :ctx="ctx" @open="openProject" />
           <GuideView v-else-if="route.name === 'guide'" />
+          <IngestInbox v-else-if="route.name === 'inbox'" :ctx="ctx" />
           <Standards v-else-if="route.name === 'standards'" :ctx="ctx" />
           <ConclusionDocs v-else-if="route.name === 'conclusions'" :ctx="ctx" />
           <ProjectList v-else-if="route.name === 'projects'" :ctx="ctx" @open="openProject" @changed="load" />

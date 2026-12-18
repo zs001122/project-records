@@ -17,6 +17,7 @@ import { startDimensionSnapshotJob } from './jobs.js';
 import { latestSnapshotDate } from './dimensions.js';
 import { registerOpenApiRoutes } from './open-api.js';
 import { handleMcpRequest } from '../mcp/remote.js';
+import { previewBindings, applyBindings } from './project-bindings.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '..');
@@ -87,6 +88,39 @@ const rowToRecord = r => ({
   standard_refs: JSON.parse(r.standard_refs || '[]')
 });
 const publicUser = user => ({ id: user.id, name: user.name, businessRoles: user.businessRoles || [], isAdmin: !!user.isAdmin });
+
+// 应用端消息交接令牌与用户登录令牌分离。令牌只允许服务间调用，不映射为平台用户。
+const INGEST_SERVICE_TOKEN = String(process.env.INGEST_SERVICE_TOKEN || '').trim();
+function authenticateIngestService(req, res) {
+  if (!INGEST_SERVICE_TOKEN) {
+    fail(res, 503, '采集服务未配置');
+    return false;
+  }
+  const header = String(req.headers.authorization || '');
+  const bearer = /^Bearer\s+(.+)$/i.exec(header)?.[1] || String(req.headers['x-ingest-token'] || '');
+  const actual = String(bearer).trim();
+  const expected = Buffer.from(INGEST_SERVICE_TOKEN, 'utf8');
+  const candidate = Buffer.from(actual, 'utf8');
+  if (!actual || expected.length !== candidate.length || !crypto.timingSafeEqual(expected, candidate)) {
+    fail(res, 401, '采集服务令牌无效');
+    return false;
+  }
+  return true;
+}
+function parseIngestMedia(value) {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) throw new Error('media 必须是数组');
+  if (value.length > 20) throw new Error('单条消息最多携带 20 个媒体项');
+  const media = value.map(item => {
+    if (typeof item === 'string') return { type: 'image', value: item.slice(0, 2000) };
+    if (!item || typeof item !== 'object') throw new Error('media 项格式不正确');
+    const type = String(item.type || 'image').trim().slice(0, 30);
+    const url = String(item.url || item.path || item.value || '').trim().slice(0, 2000);
+    if (!url) throw new Error('media 项缺少 url/path/value');
+    return { type, url, name: String(item.name || '').trim().slice(0, 200) };
+  });
+  return media;
+}
 
 // 标签：数组、去重、最多 10 个、单个不超过 20 字（KB-20）
 function normalizeTags(tags) {
@@ -280,6 +314,152 @@ app.get('/api/context', async (req, res) => {
     sections: SECTIONS,
     auth: { casdoor: casdoorEnabled(), provider: casdoorEnabled() ? 'Casdoor' : 'mock' }
   });
+});
+
+// 企业微信/应用端消息交接。服务端只接收并留存原始消息，正式记录必须由已登录成员确认后生成。
+app.post('/api/ingest/messages', async (req, res) => {
+  if (!authenticateIngestService(req, res)) return;
+  const body = req.body || {};
+  const msgid = String(body.msgid || body.messageId || '').trim();
+  if (!msgid || msgid.length > 200) return fail(res, 400, 'msgid 必填且不超过 200 个字符');
+  const projectCode = String(body.projectCode || '').trim() || null;
+  if (projectCode && !getProject(projectCode)) return fail(res, 400, '项目不存在');
+  const senderId = String(body.senderId || body.sender_id || '').trim().slice(0, 200);
+  const senderName = String(body.senderName || body.sender_name || '').trim().slice(0, 100);
+  const content = String(body.content || '').trim();
+  if (content.length > 20000) return fail(res, 400, '消息内容不能超过 20000 字');
+  let media;
+  try { media = parseIngestMedia(body.media); } catch (e) { return fail(res, 400, e.message); }
+  if (!content && !media.length) return fail(res, 400, '消息内容和媒体至少提供一项');
+  const receivedAt = body.receivedAt ? new Date(body.receivedAt) : new Date();
+  if (Number.isNaN(receivedAt.getTime())) return fail(res, 400, 'receivedAt 不是有效时间');
+  const existing = db.prepare('SELECT * FROM ingest_messages WHERE msgid = ?').get(msgid);
+  if (existing) {
+    return res.json({ duplicated: true, message: ingestMessageView(existing) });
+  }
+  const timestamp = now();
+  try {
+    const info = db.prepare(`INSERT INTO ingest_messages
+      (source, project_code, msgid, sender_id, sender_name, content, media, received_at, status, created_at)
+      VALUES ('wecom_group', ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`).run(
+      projectCode, msgid, senderId, senderName, content, JSON.stringify(media), receivedAt.toISOString(), timestamp
+    );
+    writeAudit('ingest_service', 'ingest.message.receive', 'ingest_message', Number(info.lastInsertRowid), {
+      msgid, projectCode, senderId, mediaCount: media.length
+    });
+    const row = db.prepare('SELECT * FROM ingest_messages WHERE id = ?').get(Number(info.lastInsertRowid));
+    res.status(201).json({ duplicated: false, message: ingestMessageView(row) });
+  } catch (e) {
+    const row = db.prepare('SELECT * FROM ingest_messages WHERE msgid = ?').get(msgid);
+    if (row) return res.json({ duplicated: true, message: ingestMessageView(row) });
+    fail(res, 400, e.message);
+  }
+});
+
+function ingestMessageView(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    source: row.source,
+    projectCode: row.project_code,
+    msgid: row.msgid,
+    senderId: row.sender_id,
+    senderName: row.sender_name,
+    content: row.content,
+    media: JSON.parse(row.media || '[]'),
+    receivedAt: row.received_at,
+    status: row.status,
+    recordId: row.record_id,
+    handledBy: row.handled_by,
+    handledAt: row.handled_at,
+    note: row.note,
+    createdAt: row.created_at
+  };
+}
+
+app.get('/api/ingest/messages', async (req, res) => {
+  const user = await withUser(req, res); if (!user) return;
+  const status = String(req.query.status || 'pending').trim();
+  if (!['pending', 'accepted', 'ignored', 'all'].includes(status)) return fail(res, 400, '未知消息状态');
+  const page = Math.max(1, Number(req.query.page) || 1);
+  const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize) || 50));
+  const allRows = db.prepare(`SELECT * FROM ingest_messages
+    ${status === 'all' ? '' : 'WHERE status = ?'} ORDER BY received_at DESC`)
+    .all(...(status === 'all' ? [] : [status]));
+  const visibleRows = allRows.filter(row => {
+    if (user.isAdmin) return true;
+    if (!row.project_code) return false;
+    const project = getProject(row.project_code);
+    return project && projectPermissions(user, project).canAccess;
+  });
+  const rows = visibleRows.slice((page - 1) * pageSize, page * pageSize);
+  res.json({ messages: rows.map(ingestMessageView), total: visibleRows.length, page, pageSize });
+});
+
+app.put('/api/ingest/messages/:id/confirm', async (req, res) => {
+  const user = await withUser(req, res); if (!user) return;
+  const message = db.prepare('SELECT * FROM ingest_messages WHERE id = ?').get(Number(req.params.id));
+  if (!message) return fail(res, 404, '待处理消息不存在');
+  if (message.status !== 'pending') return fail(res, 409, '该消息已经处理');
+  const projectCode = String(req.body?.projectCode || message.project_code || '').trim();
+  if (message.project_code && projectCode !== message.project_code && !user.isAdmin) {
+    return fail(res, 403, '不能把已绑定项目的消息转移到其他项目');
+  }
+  const ctx = withProject(user, projectCode, res); if (!ctx) return;
+  const section = String(req.body?.section || '').trim();
+  const type = String(req.body?.type || 'product_feature').trim();
+  if (!SECTION_KEYS.includes(section)) return fail(res, 400, '未知板块');
+  if (!RECORD_TYPE_KEYS.includes(type)) return fail(res, 400, '未知记录种类');
+  const directWrite = ctx.perm.writable.includes(section);
+  const appendWrite = type === 'product_feature' && ctx.perm.canAppend;
+  if (!directWrite && !appendWrite) return fail(res, 403, '无权在该板块填写');
+  const featureKey = directWrite ? `record.${type}.write` : 'timeline.product_feature.append';
+  if (!featureOrFail(user, ctx.project, featureKey, res)) return;
+  const content = String(req.body?.content ?? message.content ?? '').trim();
+  const media = JSON.parse(message.media || '[]');
+  const mediaNote = media.length ? `\n\n[待处理媒体 ${media.length} 项，来源消息 ${message.msgid}]` : '';
+  const finalContent = `${content}${mediaNote}`.trim();
+  try {
+    const task = resolveTask(ctx.project.code, req.body?.taskId ?? null);
+    const cleanTags = normalizeTags(req.body?.tags || []);
+    const cleanStandardRefs = normalizeStandardRefs(req.body?.standardRefs || []);
+    validateRecordContent(finalContent, []);
+    const timestamp = now();
+    db.exec('BEGIN');
+    const info = db.prepare(`INSERT INTO records
+      (project_code, section, type, content, images, author_id, author_name, created_at, updated_at, task_id, source, source_ref, tags, standard_refs)
+      VALUES (?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, 'wecom_group', ?, ?, ?)`).run(
+      ctx.project.code, section, type, finalContent, user.id, user.name, timestamp, timestamp,
+      task ? task.techexcel_bug_id : null, message.msgid, JSON.stringify(cleanTags), JSON.stringify(cleanStandardRefs)
+    );
+    const recordId = Number(info.lastInsertRowid);
+    db.prepare(`UPDATE ingest_messages SET project_code = ?, status = 'accepted', record_id = ?, handled_by = ?, handled_at = ?, note = ? WHERE id = ?`)
+      .run(ctx.project.code, recordId, user.id, timestamp, String(req.body?.note || '').slice(0, 500), message.id);
+    db.exec('COMMIT');
+    writeAudit(user.id, 'ingest.message.confirm', 'ingest_message', message.id, { projectCode: ctx.project.code, recordId, type, section });
+    writeAudit(user.id, 'record.create', 'record', recordId, { projectCode: ctx.project.code, section, type, source: 'wecom_group', sourceRef: message.msgid });
+    res.status(201).json(recordView(db.prepare('SELECT * FROM records WHERE id = ?').get(recordId)));
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+    fail(res, 400, e.message);
+  }
+});
+
+app.put('/api/ingest/messages/:id/ignore', async (req, res) => {
+  const user = await withUser(req, res); if (!user) return;
+  const message = db.prepare('SELECT * FROM ingest_messages WHERE id = ?').get(Number(req.params.id));
+  if (!message) return fail(res, 404, '待处理消息不存在');
+  if (message.status !== 'pending') return fail(res, 409, '该消息已经处理');
+  if (!user.isAdmin) {
+    if (!message.project_code) return fail(res, 403, '未归属项目的消息需要管理员处理');
+    const project = getProject(message.project_code);
+    if (!project || !projectPermissions(user, project).canAccess) return fail(res, 403, '无权处理该消息');
+  }
+  const timestamp = now();
+  db.prepare(`UPDATE ingest_messages SET status = 'ignored', handled_by = ?, handled_at = ?, note = ? WHERE id = ?`)
+    .run(user.id, timestamp, String(req.body?.note || '').slice(0, 500), message.id);
+  writeAudit(user.id, 'ingest.message.ignore', 'ingest_message', message.id, { msgid: message.msgid });
+  res.json(ingestMessageView(db.prepare('SELECT * FROM ingest_messages WHERE id = ?').get(message.id)));
 });
 
 // 项目看板：统计范围与当前用户的项目、记录和报告可见权限一致
@@ -562,6 +742,31 @@ app.put('/api/projects/:code/grants', async (req, res) => {
   }
   writeAudit(user.id, 'project.grant.update', 'project', project.code, { userId: targetId, capabilities: clean, expiresAt });
   res.json({ ok: true, projectCode: project.code, userId: targetId, capabilities: clean, expiresAt });
+});
+
+// 项目负责人绑定预览与落地。源字段尚未固定，由调用方传入 rows + mapping，默认不创建新项目、不覆盖已有角色。
+app.post('/api/admin/project-bindings/preview', async (req, res) => {
+  const user = await withAdmin(req, res); if (!user) return;
+  try {
+    const result = previewBindings(req.body?.rows || [], req.body?.mapping || {});
+    res.json(result);
+  } catch (e) { fail(res, 400, e.message); }
+});
+
+app.post('/api/admin/project-bindings/apply', async (req, res) => {
+  const user = await withAdmin(req, res); if (!user) return;
+  try {
+    const result = applyBindings(req.body?.rows || [], req.body?.mapping || {}, {
+      actorId: user.id,
+      createMissingProjects: req.body?.createMissingProjects === true
+    });
+    writeAudit(user.id, 'project.binding.apply', 'project', '*', {
+      applied: result.applied.length,
+      skipped: result.skipped.length,
+      summary: result.summary
+    });
+    res.json(result);
+  } catch (e) { fail(res, 400, e.message); }
 });
 
 // techexcel 导入（KB-10～16）：先完成管理员鉴权，再读取原始文件，避免匿名请求占用大块内存。

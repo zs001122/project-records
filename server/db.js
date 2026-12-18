@@ -141,6 +141,26 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS idx_image_pending ON image_assets(status, expires_at);
   CREATE INDEX IF NOT EXISTS idx_image_record ON image_assets(record_id);
+  -- 应用端/企业微信消息交接：原始消息先留痕，确认后再生成正式记录
+  CREATE TABLE IF NOT EXISTS ingest_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source TEXT NOT NULL DEFAULT 'wecom_group',
+    project_code TEXT,
+    msgid TEXT NOT NULL UNIQUE,
+    sender_id TEXT NOT NULL DEFAULT '',
+    sender_name TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL DEFAULT '',
+    media TEXT NOT NULL DEFAULT '[]',
+    received_at TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    record_id INTEGER,
+    handled_by TEXT,
+    handled_at TEXT,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_ingest_status ON ingest_messages(status, received_at);
+  CREATE INDEX IF NOT EXISTS idx_ingest_project ON ingest_messages(project_code, status, received_at);
   CREATE TABLE IF NOT EXISTS idempotency_keys (
     key TEXT NOT NULL,
     user_id TEXT NOT NULL,

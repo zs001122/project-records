@@ -46,6 +46,11 @@ function setTab(value) {
   updateQuery({ tab: value });
 }
 
+// 项目切换时清除旧的 tab，避免复用同一个组件时把上一项目的筛选状态带过来。
+function resetProjectQuery() {
+  if (route.query.tab || Object.keys(route.query).length) updateQuery({}, { replace: true });
+}
+
 const writableSections = computed(() => (props.project?.writable || [])
   .map(key => props.sections.find(section => section.key === key)).filter(Boolean));
 const sectionLabel = key => props.sections.find(section => section.key === key)?.label || key;
@@ -189,6 +194,7 @@ watch(activeSection, () => { if (tab.value === 'mine') loadRecords(true); });
 watch(() => [taskFilters.status, taskFilters.assignee, taskFilters.q, taskFilters.sort, taskFilters.dir], () => loadTasks(true));
 watch(tab, () => { loadRecords(); loadTasks(); });
 watch(() => props.project?.code, () => {
+  resetProjectQuery();
   activeSection.value = props.project?.writable[0] || '';
   appendSection.value = props.project?.writable[0] || 'manager';
   editing.value = null;

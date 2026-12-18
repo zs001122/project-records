@@ -118,6 +118,9 @@ export const api = {
 
   // 维度快照与开放接口令牌
   dimensions: () => request('/api/dimensions'),
+  ingestMessages: (query = {}) => request('/api/ingest/messages', { query }),
+  confirmIngestMessage: (id, body) => request(`/api/ingest/messages/${id}/confirm`, json('PUT', body)),
+  ignoreIngestMessage: (id, body = {}) => request(`/api/ingest/messages/${id}/ignore`, json('PUT', body)),
   openApiTokens: () => request('/api/admin/open-api/tokens'),
   createOpenApiToken: (body) => request('/api/admin/open-api/tokens', json('POST', body)),
   updateOpenApiToken: (id, body) => request(`/api/admin/open-api/tokens/${id}`, json('PUT', body)),

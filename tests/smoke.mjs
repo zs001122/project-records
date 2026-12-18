@@ -84,7 +84,7 @@ try {
   server.stdout.on('data', chunk => { logs += chunk; });
   server.stderr.on('data', chunk => { logs += chunk; });
   await waitReady();
-  seedLocalUsers([['pm', '项目经理'], ['pm2', '经理二'], ['pd', '产品经理'], ['sw', '软件负责人'], ['hw', '硬件负责人']]);
+  seedLocalUsers([['pm', '项目经理'], ['pm2', '经理二'], ['pd', '产品经理'], ['sw', '软件负责人'], ['hw', '硬件负责人'], ['st', '结构负责人'], ['idlead', 'ID负责人']]);
 
   // 未登录与本地管理员初始化
   assert.equal((await call('/api/context')).status, 401);
@@ -105,14 +105,39 @@ try {
     body: { projectCode: 'PRJ-EMPTY', name: '空项目', owners: { manager: { id: 'pm2', name: '经理二' } } }
   });
 
+  const initialBindingContext = await call('/api/context', { user: 'sw' });
+  const initialBindingProject = initialBindingContext.data.projects.find(project => project.code === 'PRJ-001');
+  assert.equal(initialBindingProject.ownerBinding.status, 'incomplete');
+  assert.ok(initialBindingProject.ownerBinding.missingRoles.includes('structure'));
+
+  // 项目负责人绑定支持先预览再落地，默认保留已有负责人。
+  const bindingPreview = await call('/api/admin/project-bindings/preview', {
+    user: 'admin', method: 'POST', body: {
+      rows: [{ project_code: 'PRJ-001', owner_software: 'hw', owner_structure: 'st', owner_id: 'idlead' }]
+    }
+  });
+  assert.equal(bindingPreview.status, 200);
+  assert.equal(bindingPreview.data.summary.applicable, 1);
+  assert.deepEqual(bindingPreview.data.rows[0].preservedRoles, ['software']);
+  assert.equal(bindingPreview.data.rows[0].proposedOwners.structure.id, 'st');
+  const bindingApplied = await call('/api/admin/project-bindings/apply', {
+    user: 'admin', method: 'POST', body: {
+      rows: [{ project_code: 'PRJ-001', owner_software: 'hw', owner_structure: 'st', owner_id: 'idlead' }]
+    }
+  });
+  assert.equal(bindingApplied.status, 200);
+  assert.equal(bindingApplied.data.applied.length, 1);
+  const bindingContext = await call('/api/context', { user: 'sw' });
+  const boundProject = bindingContext.data.projects.find(project => project.code === 'PRJ-001');
+  assert.equal(boundProject.ownerBinding.status, 'complete');
+
   const swCtx = await call('/api/context', { user: 'sw' });
   assert.equal(swCtx.status, 200);
   assert.equal(swCtx.data.user.isAdmin, false);
   assert.deepEqual(swCtx.data.projects[0].writable, ['software']);
   assert.equal(swCtx.data.projects[0].canViewAll, false);
   assert.equal(swCtx.data.projects[0].features['record.product_feature.write'], true);
-  assert.equal(swCtx.data.projects[0].ownerBinding.status, 'incomplete');
-  assert.ok(swCtx.data.projects[0].ownerBinding.missingRoles.includes('structure'));
+  assert.equal(swCtx.data.projects[0].ownerBinding.status, 'complete');
 
   const pmCtx = await call('/api/context', { user: 'pm' });
   assert.equal(pmCtx.data.projects[0].canViewAll, true);
