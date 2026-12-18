@@ -388,6 +388,10 @@ ensureColumn('records', 'source', "TEXT NOT NULL DEFAULT 'web'");
 ensureColumn('records', 'source_ref', 'TEXT');
 ensureColumn('records', 'tags', "TEXT NOT NULL DEFAULT '[]'");
 ensureColumn('records', 'standard_refs', "TEXT NOT NULL DEFAULT '[]'");
+// 企微机器人会话维度，支持群聊/机器人映射项目并保留原始上下文
+ensureColumn('ingest_messages', 'chat_id', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('ingest_messages', 'chat_type', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('ingest_messages', 'aibot_id', "TEXT NOT NULL DEFAULT ''");
 
 export const SECTIONS = [
   { key: 'software', label: '软件' },

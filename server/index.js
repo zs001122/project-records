@@ -18,6 +18,7 @@ import { latestSnapshotDate } from './dimensions.js';
 import { registerOpenApiRoutes } from './open-api.js';
 import { handleMcpRequest } from '../mcp/remote.js';
 import { previewBindings, applyBindings } from './project-bindings.js';
+import { decodeWecomCallback, normalizeWecomBotMessage, verifyWecomSignature, decryptWecomMessage } from './wecom-bot.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '..');
@@ -91,6 +92,12 @@ const publicUser = user => ({ id: user.id, name: user.name, businessRoles: user.
 
 // 应用端消息交接令牌与用户登录令牌分离。令牌只允许服务间调用，不映射为平台用户。
 const INGEST_SERVICE_TOKEN = String(process.env.INGEST_SERVICE_TOKEN || '').trim();
+const WECOM_BOT_TOKEN = String(process.env.WECOM_BOT_TOKEN || '').trim();
+const WECOM_BOT_ENCODING_AES_KEY = String(process.env.WECOM_BOT_ENCODING_AES_KEY || '').trim();
+const WECOM_BOT_CORP_ID = String(process.env.WECOM_BOT_CORP_ID || process.env.WECOM_CORP_ID || '').trim();
+const WECOM_BOT_PROJECT_MAP = (() => {
+  try { return JSON.parse(process.env.WECOM_BOT_PROJECT_MAP || '{}') || {}; } catch { return {}; }
+})();
 function authenticateIngestService(req, res) {
   if (!INGEST_SERVICE_TOKEN) {
     fail(res, 503, '采集服务未配置');
@@ -317,41 +324,95 @@ app.get('/api/context', async (req, res) => {
 });
 
 // 企业微信/应用端消息交接。服务端只接收并留存原始消息，正式记录必须由已登录成员确认后生成。
-app.post('/api/ingest/messages', async (req, res) => {
-  if (!authenticateIngestService(req, res)) return;
-  const body = req.body || {};
+function persistIngestMessage(body, { source = 'wecom_group', auditActor = 'ingest_service' } = {}) {
   const msgid = String(body.msgid || body.messageId || '').trim();
-  if (!msgid || msgid.length > 200) return fail(res, 400, 'msgid 必填且不超过 200 个字符');
+  if (!msgid || msgid.length > 200) throw new Error('msgid 必填且不超过 200 个字符');
   const projectCode = String(body.projectCode || '').trim() || null;
-  if (projectCode && !getProject(projectCode)) return fail(res, 400, '项目不存在');
+  if (projectCode && !getProject(projectCode)) throw new Error('项目不存在');
   const senderId = String(body.senderId || body.sender_id || '').trim().slice(0, 200);
   const senderName = String(body.senderName || body.sender_name || '').trim().slice(0, 100);
   const content = String(body.content || '').trim();
-  if (content.length > 20000) return fail(res, 400, '消息内容不能超过 20000 字');
-  let media;
-  try { media = parseIngestMedia(body.media); } catch (e) { return fail(res, 400, e.message); }
-  if (!content && !media.length) return fail(res, 400, '消息内容和媒体至少提供一项');
+  if (content.length > 20000) throw new Error('消息内容不能超过 20000 字');
+  const media = parseIngestMedia(body.media);
+  if (!content && !media.length) throw new Error('消息内容和媒体至少提供一项');
   const receivedAt = body.receivedAt ? new Date(body.receivedAt) : new Date();
-  if (Number.isNaN(receivedAt.getTime())) return fail(res, 400, 'receivedAt 不是有效时间');
+  if (Number.isNaN(receivedAt.getTime())) throw new Error('receivedAt 不是有效时间');
   const existing = db.prepare('SELECT * FROM ingest_messages WHERE msgid = ?').get(msgid);
-  if (existing) {
-    return res.json({ duplicated: true, message: ingestMessageView(existing) });
-  }
+  if (existing) return { duplicated: true, row: existing };
   const timestamp = now();
   try {
     const info = db.prepare(`INSERT INTO ingest_messages
-      (source, project_code, msgid, sender_id, sender_name, content, media, received_at, status, created_at)
-      VALUES ('wecom_group', ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`).run(
-      projectCode, msgid, senderId, senderName, content, JSON.stringify(media), receivedAt.toISOString(), timestamp
+      (source, project_code, msgid, sender_id, sender_name, content, media, received_at, status, note, created_at, chat_id, chat_type, aibot_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)`).run(
+      source, projectCode, msgid, senderId, senderName, content, JSON.stringify(media), receivedAt.toISOString(),
+      String(body.note || '').slice(0, 500), timestamp,
+      String(body.chatId || body.chat_id || '').slice(0, 200), String(body.chatType || body.chat_type || '').slice(0, 50), String(body.aibotId || body.aibot_id || '').slice(0, 200)
     );
-    writeAudit('ingest_service', 'ingest.message.receive', 'ingest_message', Number(info.lastInsertRowid), {
-      msgid, projectCode, senderId, mediaCount: media.length
+    writeAudit(auditActor, 'ingest.message.receive', 'ingest_message', Number(info.lastInsertRowid), {
+      source, msgid, projectCode, senderId, mediaCount: media.length,
+      chatId: body.chatId || body.chat_id || '', chatType: body.chatType || body.chat_type || '', aibotId: body.aibotId || body.aibot_id || ''
     });
-    const row = db.prepare('SELECT * FROM ingest_messages WHERE id = ?').get(Number(info.lastInsertRowid));
-    res.status(201).json({ duplicated: false, message: ingestMessageView(row) });
+    return { duplicated: false, row: db.prepare('SELECT * FROM ingest_messages WHERE id = ?').get(Number(info.lastInsertRowid)) };
   } catch (e) {
     const row = db.prepare('SELECT * FROM ingest_messages WHERE msgid = ?').get(msgid);
-    if (row) return res.json({ duplicated: true, message: ingestMessageView(row) });
+    if (row) return { duplicated: true, row };
+    throw e;
+  }
+}
+
+app.post('/api/ingest/messages', async (req, res) => {
+  if (!authenticateIngestService(req, res)) return;
+  try {
+    const result = persistIngestMessage(req.body || {}, { source: 'wecom_group' });
+    res.status(result.duplicated ? 200 : 201).json({ duplicated: result.duplicated, message: ingestMessageView(result.row) });
+  } catch (e) { fail(res, 400, e.message); }
+});
+
+// 企微机器人回调。GET 用于回调地址验证，POST 兼容明文 JSON、加密 JSON 和 XML。
+function botConfigError(res) {
+  if (!WECOM_BOT_TOKEN || !WECOM_BOT_ENCODING_AES_KEY) { fail(res, 503, '企微机器人未配置 Token 或 EncodingAESKey'); return true; }
+  return false;
+}
+function callbackQueryValue(req, ...keys) {
+  for (const key of keys) if (req.query[key] !== undefined) return String(req.query[key]);
+  return '';
+}
+app.get('/api/wecom/bot/callback', (req, res) => {
+  if (botConfigError(res)) return;
+  const signature = callbackQueryValue(req, 'msg_signature', 'msgSignature', 'signature');
+  const timestamp = callbackQueryValue(req, 'timestamp', 'timeStamp');
+  const nonce = callbackQueryValue(req, 'nonce');
+  const echostr = callbackQueryValue(req, 'echostr', 'echoStr');
+  if (!signature || !timestamp || !nonce || !echostr) return fail(res, 400, '企微回调验证参数不完整');
+  // 明文模式回传 echostr，密文模式按 EncodingAESKey 解密后回传明文。
+  try {
+    if (WECOM_BOT_ENCODING_AES_KEY) {
+      if (!verifyWecomSignature(WECOM_BOT_TOKEN, timestamp, nonce, echostr, signature)) return fail(res, 401, '企微回调签名无效');
+      return res.type('text/plain').send(decryptWecomMessage(echostr, WECOM_BOT_ENCODING_AES_KEY, WECOM_BOT_CORP_ID));
+    }
+    if (!verifyWecomSignature(WECOM_BOT_TOKEN, timestamp, nonce, echostr, signature)) return fail(res, 401, '企微回调签名无效');
+    return res.type('text/plain').send(echostr);
+  } catch (e) { return fail(res, 400, e.message); }
+});
+app.post('/api/wecom/bot/callback', express.text({ type: ['text/*', 'application/xml', 'text/xml'], limit: '2mb' }), (req, res) => {
+  if (botConfigError(res)) return;
+  const signature = callbackQueryValue(req, 'msg_signature', 'msgSignature', 'signature');
+  const timestamp = callbackQueryValue(req, 'timestamp', 'timeStamp');
+  const nonce = callbackQueryValue(req, 'nonce');
+  const raw = typeof req.body === 'string' ? req.body : (req.body || {});
+  try {
+    const decoded = decodeWecomCallback(raw, {
+      token: WECOM_BOT_TOKEN, encodingAesKey: WECOM_BOT_ENCODING_AES_KEY, corpId: WECOM_BOT_CORP_ID,
+      signature, timestamp, nonce
+    });
+    if (!decoded.encrypted) throw new Error('企微机器人回调必须使用加密消息');
+    const message = normalizeWecomBotMessage(decoded.payload, { raw: typeof raw === 'string' ? raw : JSON.stringify(raw), timestamp: decoded.timestamp, nonce: decoded.nonce });
+    const mappedProject = message.projectCode || WECOM_BOT_PROJECT_MAP[message.chatId] || WECOM_BOT_PROJECT_MAP[message.aibotId] || null;
+    const result = persistIngestMessage({ ...message, projectCode: mappedProject, chatId: message.chatId, chatType: message.chatType, aibotId: message.aibotId }, { source: 'wecom_bot', auditActor: 'wecom_bot' });
+    // 机器人回调只需快速确认接收，后续由待归类页面确认生成正式记录。
+    res.json({ errcode: 0, errmsg: 'ok', duplicated: result.duplicated, msgid: message.msgid });
+  } catch (e) {
+    console.error('[wecom] callback rejected:', e.message);
     fail(res, 400, e.message);
   }
 });
@@ -373,6 +434,9 @@ function ingestMessageView(row) {
     handledBy: row.handled_by,
     handledAt: row.handled_at,
     note: row.note,
+    chatId: row.chat_id || '',
+    chatType: row.chat_type || '',
+    aibotId: row.aibot_id || '',
     createdAt: row.created_at
   };
 }
@@ -428,16 +492,16 @@ app.put('/api/ingest/messages/:id/confirm', async (req, res) => {
     db.exec('BEGIN');
     const info = db.prepare(`INSERT INTO records
       (project_code, section, type, content, images, author_id, author_name, created_at, updated_at, task_id, source, source_ref, tags, standard_refs)
-      VALUES (?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, 'wecom_group', ?, ?, ?)`).run(
+      VALUES (?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       ctx.project.code, section, type, finalContent, user.id, user.name, timestamp, timestamp,
-      task ? task.techexcel_bug_id : null, message.msgid, JSON.stringify(cleanTags), JSON.stringify(cleanStandardRefs)
+      task ? task.techexcel_bug_id : null, message.source || 'wecom_group', message.msgid, JSON.stringify(cleanTags), JSON.stringify(cleanStandardRefs)
     );
     const recordId = Number(info.lastInsertRowid);
     db.prepare(`UPDATE ingest_messages SET project_code = ?, status = 'accepted', record_id = ?, handled_by = ?, handled_at = ?, note = ? WHERE id = ?`)
       .run(ctx.project.code, recordId, user.id, timestamp, String(req.body?.note || '').slice(0, 500), message.id);
     db.exec('COMMIT');
     writeAudit(user.id, 'ingest.message.confirm', 'ingest_message', message.id, { projectCode: ctx.project.code, recordId, type, section });
-    writeAudit(user.id, 'record.create', 'record', recordId, { projectCode: ctx.project.code, section, type, source: 'wecom_group', sourceRef: message.msgid });
+    writeAudit(user.id, 'record.create', 'record', recordId, { projectCode: ctx.project.code, section, type, source: message.source, sourceRef: message.msgid });
     res.status(201).json(recordView(db.prepare('SELECT * FROM records WHERE id = ?').get(recordId)));
   } catch (e) {
     try { db.exec('ROLLBACK'); } catch { /* ignore */ }
