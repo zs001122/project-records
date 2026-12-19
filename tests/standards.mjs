@@ -71,6 +71,11 @@ try {
   assert.equal(created.data.code, 'HW-SCH');
   assert.equal(created.data.currentVersion, 'V1.0');
   assert.equal(created.data.clauses.length, 2);
+  const governance = await call('/api/admin/standards/governance', { user: 'admin' });
+  assert.equal(governance.status, 200, JSON.stringify(governance.data));
+  assert.equal(governance.data.totals.standards, 1);
+  assert.equal(governance.data.totals.active, 1);
+  assert.equal(governance.data.standards[0].clauseCount, 2);
   assert.equal((await call('/api/admin/standards', { user: 'admin', method: 'POST', body: initial })).status, 409);
 
   // 单条新增与编辑，编号在同版本内唯一

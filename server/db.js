@@ -161,6 +161,16 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS idx_ingest_status ON ingest_messages(status, received_at);
   CREATE INDEX IF NOT EXISTS idx_ingest_project ON ingest_messages(project_code, status, received_at);
+  -- 企业微信机器人会话到项目的治理映射，环境变量映射作为只读兼容来源
+  CREATE TABLE IF NOT EXISTS wecom_bot_project_maps (
+    key_type TEXT NOT NULL,
+    key_value TEXT NOT NULL,
+    project_code TEXT NOT NULL,
+    updated_by TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (key_type, key_value)
+  );
+  CREATE INDEX IF NOT EXISTS idx_wecom_bot_project_maps_project ON wecom_bot_project_maps(project_code);
   CREATE TABLE IF NOT EXISTS idempotency_keys (
     key TEXT NOT NULL,
     user_id TEXT NOT NULL,

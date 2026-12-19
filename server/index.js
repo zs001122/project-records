@@ -98,6 +98,13 @@ const WECOM_BOT_CORP_ID = String(process.env.WECOM_BOT_CORP_ID || process.env.WE
 const WECOM_BOT_PROJECT_MAP = (() => {
   try { return JSON.parse(process.env.WECOM_BOT_PROJECT_MAP || '{}') || {}; } catch { return {}; }
 })();
+function loadWecomBotProjectMap() {
+  const map = { ...WECOM_BOT_PROJECT_MAP };
+  for (const row of db.prepare('SELECT key_type, key_value, project_code FROM wecom_bot_project_maps').all()) {
+    map[row.key_value] = row.project_code;
+  }
+  return map;
+}
 function authenticateIngestService(req, res) {
   if (!INGEST_SERVICE_TOKEN) {
     fail(res, 503, '采集服务未配置');
@@ -407,7 +414,8 @@ app.post('/api/wecom/bot/callback', express.text({ type: ['text/*', 'application
     });
     if (!decoded.encrypted) throw new Error('企微机器人回调必须使用加密消息');
     const message = normalizeWecomBotMessage(decoded.payload, { raw: typeof raw === 'string' ? raw : JSON.stringify(raw), timestamp: decoded.timestamp, nonce: decoded.nonce });
-    const mappedProject = message.projectCode || WECOM_BOT_PROJECT_MAP[message.chatId] || WECOM_BOT_PROJECT_MAP[message.aibotId] || null;
+    const projectMap = loadWecomBotProjectMap();
+    const mappedProject = message.projectCode || projectMap[message.chatId] || projectMap[message.aibotId] || null;
     const result = persistIngestMessage({ ...message, projectCode: mappedProject, chatId: message.chatId, chatType: message.chatType, aibotId: message.aibotId }, { source: 'wecom_bot', auditActor: 'wecom_bot' });
     // 机器人回调只需快速确认接收，后续由待归类页面确认生成正式记录。
     res.json({ errcode: 0, errmsg: 'ok', duplicated: result.duplicated, msgid: message.msgid });
@@ -737,7 +745,7 @@ function bindingSummary() {
 }
 
 function wecomBotStatus(req) {
-  const projectMap = WECOM_BOT_PROJECT_MAP && typeof WECOM_BOT_PROJECT_MAP === 'object' ? WECOM_BOT_PROJECT_MAP : {};
+  const projectMap = loadWecomBotProjectMap();
   const base = String(process.env.PUBLIC_BASE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
   return {
     configured: !!(WECOM_BOT_TOKEN && WECOM_BOT_ENCODING_AES_KEY),
@@ -748,6 +756,15 @@ function wecomBotStatus(req) {
     callbackPath: '/api/wecom/bot/callback',
     callbackUrl: `${base}/api/wecom/bot/callback`
   };
+}
+
+function wecomBotProjectMappings() {
+  const envMap = WECOM_BOT_PROJECT_MAP && typeof WECOM_BOT_PROJECT_MAP === 'object' ? WECOM_BOT_PROJECT_MAP : {};
+  const rows = db.prepare('SELECT key_type, key_value, project_code, updated_by, updated_at FROM wecom_bot_project_maps ORDER BY key_type, key_value').all();
+  const stored = new Set(rows.map(row => `${row.key_type}:${row.key_value}`));
+  const envRows = Object.entries(envMap).filter(([key]) => !stored.has(`chatid:${key}`) && !stored.has(`aibotid:${key}`))
+    .map(([key, projectCode]) => ({ keyType: 'env', keyValue: key, projectCode: String(projectCode), source: 'env', updatedBy: '', updatedAt: '' }));
+  return [...rows.map(row => ({ keyType: row.key_type, keyValue: row.key_value, projectCode: row.project_code, source: 'database', updatedBy: row.updated_by, updatedAt: row.updated_at })), ...envRows];
 }
 
 app.get('/api/admin/governance/overview', async (req, res) => {
@@ -776,6 +793,38 @@ app.get('/api/admin/project-bindings/summary', async (req, res) => {
 app.get('/api/admin/wecom-bot/status', async (req, res) => {
   const user = await withAdmin(req, res); if (!user) return;
   res.json(wecomBotStatus(req));
+});
+
+app.get('/api/admin/wecom-bot/mappings', async (req, res) => {
+  const user = await withAdmin(req, res); if (!user) return;
+  res.json({ mappings: wecomBotProjectMappings(), projects: getProjects().map(project => ({ code: project.code, name: project.name, archived: !!project.archived })) });
+});
+
+app.put('/api/admin/wecom-bot/mappings', async (req, res) => {
+  const user = await withAdmin(req, res); if (!user) return;
+  const mappings = req.body?.mappings;
+  if (!Array.isArray(mappings)) return fail(res, 400, 'mappings 必须是数组');
+  const clean = [];
+  for (const item of mappings) {
+    const keyType = String(item?.keyType || '').trim().toLowerCase();
+    const keyValue = String(item?.keyValue || '').trim();
+    const projectCode = String(item?.projectCode || '').trim();
+    if (!['chatid', 'aibotid'].includes(keyType)) return fail(res, 400, 'keyType 只能是 chatid 或 aibotid');
+    if (!keyValue || keyValue.length > 200) return fail(res, 400, 'keyValue 必填且不超过 200 个字符');
+    if (!projectCode || !getProject(projectCode)) return fail(res, 400, `项目不存在：${projectCode}`);
+    clean.push({ keyType, keyValue, projectCode });
+  }
+  const unique = new Set(clean.map(item => `${item.keyType}:${item.keyValue}`));
+  if (unique.size !== clean.length) return fail(res, 400, '存在重复的机器人会话映射');
+  db.exec('BEGIN');
+  try {
+    db.exec('DELETE FROM wecom_bot_project_maps');
+    const insert = db.prepare(`INSERT INTO wecom_bot_project_maps(key_type, key_value, project_code, updated_by, updated_at) VALUES (?, ?, ?, ?, ?)`);
+    for (const item of clean) insert.run(item.keyType, item.keyValue, item.projectCode, user.id, now());
+    db.exec('COMMIT');
+    writeAudit(user.id, 'wecom.bot.mapping.update', 'wecom_bot_project_maps', '*', { count: clean.length });
+    res.json({ ok: true, mappings: wecomBotProjectMappings() });
+  } catch (e) { try { db.exec('ROLLBACK'); } catch { /* ignore */ } fail(res, 400, e.message); }
 });
 
 app.get('/api/admin/audit-logs', async (req, res) => {

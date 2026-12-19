@@ -184,6 +184,70 @@ export function standardRefDetails(refs) {
 }
 
 export function registerStandardRoutes(app, { withUser, withAdmin, fail, writeAudit }) {
+  // 管理员标准库治理统计。引用统计按记录/结论文档中的标准引用数组计算，保留历史版本引用。
+  app.get('/api/admin/standards/governance', async (req, res) => {
+    const user = await withAdmin(req, res); if (!user) return;
+    const standards = db.prepare('SELECT * FROM standards ORDER BY category, code').all();
+    const versions = db.prepare('SELECT standard_code, COUNT(*) AS count FROM standard_versions GROUP BY standard_code').all();
+    const clauses = db.prepare('SELECT standard_code, COUNT(*) AS count FROM standard_clauses GROUP BY standard_code').all();
+    const versionCount = new Map(versions.map(row => [row.standard_code, Number(row.count)]));
+    const clauseCount = new Map(clauses.map(row => [row.standard_code, Number(row.count)]));
+    const recordRefs = new Map();
+    const conclusionRefs = new Map();
+    let recordReferenceTotal = 0;
+    let conclusionReferenceTotal = 0;
+    for (const row of db.prepare('SELECT standard_refs FROM records').all()) {
+      let refs = [];
+      try { refs = JSON.parse(row.standard_refs || '[]'); } catch { /* ignore legacy malformed rows */ }
+      for (const ref of refs) {
+        const code = String(ref).split('@', 1)[0].toUpperCase();
+        if (!code) continue;
+        recordRefs.set(code, (recordRefs.get(code) || 0) + 1);
+        recordReferenceTotal += 1;
+      }
+    }
+    for (const row of db.prepare('SELECT standard_refs FROM conclusion_docs').all()) {
+      let refs = [];
+      try { refs = JSON.parse(row.standard_refs || '[]'); } catch { /* ignore legacy malformed rows */ }
+      for (const ref of refs) {
+        const code = String(ref).split('@', 1)[0].toUpperCase();
+        if (!code) continue;
+        conclusionRefs.set(code, (conclusionRefs.get(code) || 0) + 1);
+        conclusionReferenceTotal += 1;
+      }
+    }
+    const items = standards.map(row => ({
+      code: row.code,
+      name: row.name,
+      category: row.category,
+      status: row.status,
+      currentVersion: row.current_version,
+      versionCount: versionCount.get(row.code) || 0,
+      clauseCount: clauseCount.get(row.code) || 0,
+      recordReferenceCount: recordRefs.get(row.code) || 0,
+      conclusionReferenceCount: conclusionRefs.get(row.code) || 0,
+      updatedAt: row.updated_at
+    }));
+    const categoryCounts = {};
+    for (const row of items) {
+      const category = row.category || '未分类';
+      categoryCounts[category] = (categoryCounts[category] || 0) + 1;
+    }
+    res.json({
+      totals: {
+        standards: items.length,
+        active: items.filter(row => row.status === 'active').length,
+        disabled: items.filter(row => row.status === 'disabled').length,
+        versions: items.reduce((sum, row) => sum + row.versionCount, 0),
+        clauses: items.reduce((sum, row) => sum + row.clauseCount, 0),
+        recordReferences: recordReferenceTotal,
+        conclusionReferences: conclusionReferenceTotal
+      },
+      categories: Object.entries(categoryCounts).map(([category, count]) => ({ category, count })).sort((a, b) => b.count - a.count || a.category.localeCompare(b.category, 'zh-Hans-CN')),
+      standards: items
+    });
+  });
+
   app.get('/api/standards', async (req, res) => {
     const user = await withUser(req, res); if (!user) return;
     const q = String(req.query.q || '').trim().toLowerCase();

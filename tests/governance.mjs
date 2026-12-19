@@ -67,6 +67,16 @@ try {
   assert.equal(bot.status, 200);
   assert.equal(bot.data.tokenConfigured, true);
   assert.equal(Object.hasOwn(bot.data, 'token'), false);
+  const mappingProjectCode = `GOV-${process.pid}`;
+  const mapping = await call('/api/admin/wecom-bot/mappings', {
+    user: 'admin', method: 'PUT',
+    body: { mappings: [{ keyType: 'chatid', keyValue: 'chat-governance', projectCode: mappingProjectCode }] }
+  });
+  assert.equal(mapping.status, 200, JSON.stringify(mapping.data));
+  assert.equal(mapping.data.mappings.some(item => item.keyType === 'chatid' && item.keyValue === 'chat-governance' && item.projectCode === mappingProjectCode), true);
+  const mappingRead = await call('/api/admin/wecom-bot/mappings', { user: 'admin' });
+  assert.equal(mappingRead.status, 200);
+  assert.equal(mappingRead.data.mappings.some(item => item.keyValue === 'chat-governance'), true);
   const summary = await call('/api/admin/project-bindings/summary', { user: 'admin' });
   assert.equal(summary.status, 200);
   assert.equal(summary.data.total, overview.data.binding.total);

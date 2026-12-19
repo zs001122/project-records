@@ -23,6 +23,9 @@ const tab = computed(() => {
   if (props.section === 'open-api') return canOpenApi.value ? 'open-api' : fallback;
   if (props.section === 'audit') return canRoles.value ? 'audit' : fallback;
   if (props.section === 'bindings') return canRoles.value ? 'bindings' : fallback;
+  if (props.section === 'wecom') return canRoles.value ? 'wecom' : fallback;
+  if (props.section === 'grants') return canRoles.value ? 'grants' : fallback;
+  if (props.section === 'standards') return canRoles.value ? 'standards' : fallback;
   return ['governance', 'features', 'roles', 'techexcel'].includes(props.section) ? props.section : fallback;
 });
 function selectTab(key) {
@@ -42,6 +45,18 @@ const bindingText = ref('');
 const bindingPreview = ref(null);
 const bindingBusy = ref(false);
 const bindingCreateMissing = ref(false);
+const botMappings = ref([]);
+const botProjects = ref([]);
+const botMappingBusy = ref(false);
+const standardsGovernance = ref(null);
+const standardsGovernanceLoading = ref(false);
+const grantProjectCode = ref('');
+const grantRows = ref([]);
+const grantUserId = ref('');
+const grantCapabilities = ref([]);
+const grantExpiresAt = ref('');
+const grantLoading = ref(false);
+const grantSaving = ref(false);
 
 const featureKey = ref('record.product_feature.write');
 const scope = ref('global');
@@ -101,7 +116,7 @@ const governanceChecks = computed(() => [
   { key: 'identity', label: '身份与权限', detail: '平台用户、系统角色和功能策略', status: roleData.value || featureData.value ? 'ready' : 'pending', action: canRoles.value ? 'roles' : 'features' },
   { key: 'binding', label: '项目与人员绑定', detail: `${projectBindingSummary.value.complete}/${projectBindingSummary.value.total} 个项目完成负责人绑定`, status: projectBindingSummary.value.stale || projectBindingSummary.value.incomplete ? 'attention' : 'ready', action: 'bindings' },
   { key: 'source', label: 'TechExcel 原始数据', detail: '原始快照、预处理规则和逐行审计', status: canRoles.value ? 'ready' : 'pending', action: canRoles.value ? 'techexcel' : 'features' },
-  { key: 'wecom', label: '企微机器人采集', detail: governanceData.value?.bot?.configured ? `已配置，${governanceData.value.ingest?.pending || 0} 条消息待处理` : '尚未配置回调凭证', status: governanceData.value?.bot?.configured ? 'ready' : 'attention', action: 'inbox' },
+  { key: 'wecom', label: '企微机器人采集', detail: governanceData.value?.bot?.configured ? `已配置，${governanceData.value.bot.projectMapCount || 0} 个会话映射` : '尚未配置回调凭证', status: governanceData.value?.bot?.configured ? 'ready' : 'attention', action: 'wecom' },
   { key: 'trace', label: '审计与开放接口', detail: `${governanceData.value?.recentAudit?.length || 0} 条最近操作，开放接口${canOpenApi.value ? '可用' : '待配置'}`, status: governanceData.value?.recentAudit ? 'ready' : 'pending', action: 'audit' }
 ]);
 const governanceReadyCount = computed(() => governanceChecks.value.filter(item => item.status === 'ready').length);
@@ -113,7 +128,44 @@ function governanceStatusTone(status) {
 }
 function governanceAction(action) {
   if (action === 'projects' || action === 'inbox') return navigate({ name: action });
-  if (['governance', 'features', 'roles', 'techexcel', 'open-api', 'audit', 'bindings'].includes(action)) return selectTab(action);
+  if (['governance', 'features', 'roles', 'techexcel', 'open-api', 'audit', 'bindings', 'grants', 'standards', 'wecom'].includes(action)) return selectTab(action);
+}
+
+const projectGrantCapabilities = computed(() => (roleData.value?.allowedCapabilities || []).filter(key => key.startsWith('section:') || ['timeline:all', 'timeline:append', 'report:view', 'report:generate'].includes(key)));
+const grantCapabilityGroups = computed(() => [
+  { label: '板块填写', items: projectGrantCapabilities.value.filter(key => key.startsWith('section:')) },
+  { label: '时间轴与报告', items: projectGrantCapabilities.value.filter(key => !key.startsWith('section:')) }
+]);
+const grantSelectedProject = computed(() => props.ctx.projects?.find(item => item.code === grantProjectCode.value) || null);
+const grantSelectedUser = computed(() => roleData.value?.users?.find(item => item.id === grantUserId.value) || null);
+function capabilityLabel(key) { return capabilityMeta[key]?.[0] || key; }
+async function loadProjectGrants() {
+  if (!grantProjectCode.value) { grantRows.value = []; return; }
+  grantLoading.value = true;
+  try { grantRows.value = (await api.grants(grantProjectCode.value)).grants || []; }
+  catch (e) { error.value = e.message; }
+  finally { grantLoading.value = false; }
+}
+async function saveProjectGrant() {
+  if (!grantProjectCode.value || !grantUserId.value) { error.value = '请选择项目和平台用户'; return; }
+  grantSaving.value = true; error.value = ''; notice.value = '';
+  try {
+    await api.updateGrant(grantProjectCode.value, {
+      userId: grantUserId.value,
+      capabilities: grantCapabilities.value,
+      expiresAt: grantExpiresAt.value ? new Date(grantExpiresAt.value).toISOString() : null
+    });
+    notice.value = grantCapabilities.value.length ? '项目授权已保存。' : '项目授权已撤销。';
+    grantCapabilities.value = [];
+    grantExpiresAt.value = '';
+    await loadProjectGrants();
+  } catch (e) { error.value = e.message; }
+  finally { grantSaving.value = false; }
+}
+function editProjectGrant(row) {
+  grantUserId.value = row.user_id;
+  grantCapabilities.value = [...(row.capabilities || [])];
+  grantExpiresAt.value = row.expires_at ? new Date(row.expires_at).toISOString().slice(0, 16) : '';
 }
 
 function userName(id) {
@@ -131,7 +183,7 @@ watch(scope, () => { targetKey.value = ''; featureUserDirty.value = false; });
 watch(userId, id => {
   selectedRoles.value = systemUserRoles.value.filter(item => item.user_id === id).map(item => item.role_key);
 });
-watch(tab, () => { error.value = ''; notice.value = ''; if (tab.value === 'audit') loadAudit(); });
+watch(tab, () => { error.value = ''; notice.value = ''; if (tab.value === 'audit') loadAudit(); if (tab.value === 'wecom') loadBotMappings(); if (tab.value === 'standards') loadStandardsGovernance(); });
 
 async function load() {
   loading.value = true; error.value = '';
@@ -147,11 +199,40 @@ async function load() {
 }
 onMounted(load);
 
+async function loadStandardsGovernance() {
+  standardsGovernanceLoading.value = true;
+  try { standardsGovernance.value = await api.standardsGovernance(); }
+  catch (e) { error.value = e.message; }
+  finally { standardsGovernanceLoading.value = false; }
+}
+
 async function loadAudit() {
   auditLoading.value = true;
   try { auditData.value = await api.auditLogs({ pageSize: 50 }); }
   catch (e) { error.value = e.message; }
   finally { auditLoading.value = false; }
+}
+
+async function loadBotMappings() {
+  botMappingBusy.value = true;
+  try {
+    const result = await api.wecomBotMappings();
+    botMappings.value = result.mappings.map(item => ({ ...item, readonly: item.source === 'env' }));
+    botProjects.value = result.projects || [];
+  } catch (e) { error.value = e.message; }
+  finally { botMappingBusy.value = false; }
+}
+function addBotMapping() { botMappings.value.push({ keyType: 'chatid', keyValue: '', projectCode: '', source: 'database' }); }
+function removeBotMapping(index) { botMappings.value.splice(index, 1); }
+async function saveBotMappings() {
+  botMappingBusy.value = true;
+  try {
+    const result = await api.updateWecomBotMappings(botMappings.value.filter(item => !item.readonly).map(item => ({ keyType: item.keyType, keyValue: item.keyValue, projectCode: item.projectCode })));
+    botMappings.value = result.mappings.map(item => ({ ...item, readonly: item.source === 'env' }));
+    notice.value = '企微群会话映射已保存。';
+    governanceData.value = await api.governanceOverview();
+  } catch (e) { error.value = e.message; }
+  finally { botMappingBusy.value = false; }
 }
 
 function parseBindingRows() {
@@ -283,9 +364,21 @@ function toggleRoleCapability(capability, checked) {
           <AppIcon name="link" :size="15" />
           <span>项目人员绑定<small>预览、冲突与应用</small></span>
         </button>
+        <button v-if="canRoles" :class="{ active: tab === 'wecom' }" @click="selectTab('wecom')">
+          <AppIcon name="inbox" :size="15" />
+          <span>企微机器人<small>群会话与项目映射</small></span>
+        </button>
+        <button v-if="canRoles" :class="{ active: tab === 'standards' }" @click="selectTab('standards'); loadStandardsGovernance()">
+          <AppIcon name="book" :size="15" />
+          <span>标准库治理<small>标准、版本、条款与引用</small></span>
+        </button>
         <button v-if="canRoles" :class="{ active: tab === 'audit' }" @click="selectTab('audit')">
           <AppIcon name="report" :size="15" />
           <span>审计追溯<small>查看治理操作记录</small></span>
+        </button>
+        <button v-if="canRoles" :class="{ active: tab === 'grants' }" @click="selectTab('grants')">
+          <AppIcon name="users" :size="15" />
+          <span>项目级授权<small>用户、能力与有效期</small></span>
         </button>
         <button v-if="canOpenApi" :class="{ active: tab === 'open-api' }" @click="selectTab('open-api')">
           <AppIcon name="link" :size="15" />
@@ -566,8 +659,32 @@ function toggleRoleCapability(capability, checked) {
         </div>
       </section>
     </template>
+    <template v-else-if="tab === 'wecom' && canRoles">
+      <section class="panel governance-binding-panel">
+        <div class="panel-head"><div><div class="section-eyebrow">WECOM BOT MAPPING</div><h2>企微群会话映射</h2><p class="muted">将智能机器人回调中的 chatid 或 aibotid 映射到项目。数据库配置优先于环境变量，保存后新消息立即生效。</p></div><div class="binding-actions"><button class="btn btn-secondary" :disabled="botMappingBusy" @click="addBotMapping">新增映射</button><button class="btn btn-primary" :disabled="botMappingBusy" @click="saveBotMappings">{{ botMappingBusy ? '保存中…' : '保存映射' }}</button></div></div>
+        <div v-if="!botMappings.length" class="empty-inline">暂无会话映射。未映射消息会进入待归类队列。</div>
+        <div v-else class="bot-map-list"><div v-for="(mapping, index) in botMappings" :key="`${mapping.keyType}-${mapping.keyValue}-${index}`" class="bot-map-row"><select v-model="mapping.keyType" :disabled="mapping.readonly"><option value="chatid">群会话 ID</option><option value="aibotid">机器人 ID</option><option value="env">兼容键</option></select><input v-model="mapping.keyValue" placeholder="chatid 或 aibotid" :disabled="mapping.readonly" /><select v-model="mapping.projectCode" :disabled="mapping.readonly"><option value="">选择项目</option><option v-for="project in botProjects" :key="project.code" :value="project.code">{{ project.code }} · {{ project.name }}</option></select><span class="tag" :class="mapping.source === 'env' ? 'tag-amber' : 'tag-green'">{{ mapping.source === 'env' ? '环境变量（只读）' : '数据库' }}</span><button v-if="!mapping.readonly" class="btn btn-mini btn-danger" @click="removeBotMapping(index)">删除</button><span v-else class="muted">需修改环境变量</span></div></div>
+        <div class="priority-note"><strong>映射规则</strong><span>优先使用消息中的项目编码，其次查找数据库映射，再查找环境变量映射。未找到映射的消息由管理员在待归类页面处理。</span></div>
+      </section>
+    </template>
     <template v-else-if="tab === 'audit' && canRoles">
       <section class="panel audit-panel"><div class="panel-head"><div><div class="section-eyebrow">AUDIT TRAIL</div><h2>审计追溯</h2><p class="muted">记录角色、功能、项目、导入和消息治理操作。敏感令牌不会出现在列表中。</p></div><button class="btn btn-mini" :disabled="auditLoading" @click="loadAudit">刷新</button></div><div v-if="auditLoading" class="state-box">正在加载审计记录…</div><div v-else-if="!auditData?.rows?.length" class="empty-inline">暂无审计记录。</div><div v-else class="audit-table-wrap"><table class="tx-table"><thead><tr><th>时间</th><th>操作人</th><th>动作</th><th>对象</th><th>详情</th></tr></thead><tbody><tr v-for="row in auditData.rows" :key="row.id"><td>{{ new Date(row.createdAt).toLocaleString('zh-CN') }}</td><td>{{ row.actorName }}<small>{{ row.actorId }}</small></td><td><span class="code">{{ row.action }}</span></td><td>{{ row.targetType }} / {{ row.targetId }}</td><td class="audit-detail">{{ typeof row.detail === 'string' ? row.detail : JSON.stringify(row.detail) }}</td></tr></tbody></table></div></section>
+    </template>
+    <template v-else-if="tab === 'grants' && canRoles && roleData">
+      <div class="grant-layout">
+        <section class="panel grant-editor-panel">
+          <div class="panel-head"><div><div class="section-eyebrow">PROJECT GRANTS</div><h2>项目级授权</h2><p class="muted">为指定项目的指定用户授予额外能力。清空能力并保存即可撤销该用户的项目授权。</p></div></div>
+          <label class="admin-field"><span>项目</span><select v-model="grantProjectCode" @change="loadProjectGrants"><option value="">选择项目</option><option v-for="project in props.ctx.projects" :key="project.code" :value="project.code">{{ project.code }} · {{ project.name }}</option></select></label>
+          <label class="admin-field"><span>平台用户</span><select v-model="grantUserId"><option value="">选择用户</option><option v-for="user in roleData.users" :key="user.id" :value="user.id">{{ user.name }} · {{ user.id }}</option></select></label>
+          <div v-for="group in grantCapabilityGroups" :key="group.label" class="grant-capability-group"><h3>{{ group.label }}</h3><label v-for="key in group.items" :key="key" :class="['capability-option', { active: grantCapabilities.includes(key) }]"><input v-model="grantCapabilities" type="checkbox" :value="key" /><span><strong>{{ capabilityLabel(key) }}</strong><small>{{ key }}</small></span></label></div>
+          <label class="admin-field"><span>过期时间（可选）</span><input v-model="grantExpiresAt" type="datetime-local" /></label>
+          <button class="btn btn-primary" :disabled="grantSaving || !grantProjectCode || !grantUserId" @click="saveProjectGrant">{{ grantSaving ? '保存中…' : '保存项目授权' }}</button>
+        </section>
+        <section class="panel grant-list-panel"><div class="panel-head"><div><h2>当前项目授权</h2><p class="muted">{{ grantSelectedProject ? `${grantSelectedProject.code} · ${grantSelectedProject.name}` : '选择项目后查看已授权用户' }}</p></div><span class="count-badge">{{ grantRows.length }} 条</span></div><div v-if="grantLoading" class="state-box">正在加载授权…</div><div v-else-if="!grantProjectCode" class="empty-inline">请先选择项目。</div><div v-else-if="!grantRows.length" class="empty-inline">当前项目没有额外授权。</div><div v-else class="grant-list"><article v-for="row in grantRows" :key="`${row.project_code}-${row.user_id}`" class="grant-item"><div><strong>{{ roleData.users.find(user => user.id === row.user_id)?.name || row.user_id }}</strong><small class="code">{{ row.user_id }}</small></div><div class="grant-capabilities"><UiBadge v-for="key in row.capabilities" :key="key" tone="blue">{{ capabilityLabel(key) }}</UiBadge></div><div class="grant-expiry">{{ row.expires_at ? `至 ${new Date(row.expires_at).toLocaleString('zh-CN')}` : '长期有效' }}</div><button class="btn btn-mini btn-ghost" @click="editProjectGrant(row)">编辑</button></article></div></section>
+      </div>
+    </template>
+    <template v-else-if="tab === 'standards' && canRoles">
+      <section class="standards-governance-panel"><div class="panel-head"><div><div class="section-eyebrow">STANDARDS GOVERNANCE</div><h2>标准库治理统计</h2><p class="muted">查看标准启用状态、版本与条款规模，以及研发记录和结论文档的引用情况。</p></div><button class="btn btn-secondary" :disabled="standardsGovernanceLoading" @click="loadStandardsGovernance">刷新</button></div><div v-if="standardsGovernanceLoading" class="state-box">正在加载标准库统计…</div><template v-else-if="standardsGovernance"><div class="standards-governance-stats"><div class="stat-card"><div class="stat-label">标准总数</div><div class="stat-value">{{ standardsGovernance.totals.standards }}</div><div class="stat-note">启用 {{ standardsGovernance.totals.active }} · 停用 {{ standardsGovernance.totals.disabled }}</div></div><div class="stat-card"><div class="stat-label">版本总数</div><div class="stat-value">{{ standardsGovernance.totals.versions }}</div><div class="stat-note">历史版本持续保留</div></div><div class="stat-card"><div class="stat-label">条款总数</div><div class="stat-value">{{ standardsGovernance.totals.clauses }}</div><div class="stat-note">可被评审记录引用</div></div><div class="stat-card"><div class="stat-label">引用次数</div><div class="stat-value">{{ standardsGovernance.totals.recordReferences + standardsGovernance.totals.conclusionReferences }}</div><div class="stat-note">记录 {{ standardsGovernance.totals.recordReferences }} · 文档 {{ standardsGovernance.totals.conclusionReferences }}</div></div></div><div class="standards-governance-grid"><section><h3>分类分布</h3><div v-for="item in standardsGovernance.categories" :key="item.category" class="governance-bar-row"><span>{{ item.category }}</span><strong>{{ item.count }}</strong></div></section><section class="standards-governance-table"><h3>标准明细</h3><table class="tx-table"><thead><tr><th>标准</th><th>状态</th><th>版本</th><th>条款</th><th>记录引用</th><th>文档引用</th><th>更新</th></tr></thead><tbody><tr v-for="item in standardsGovernance.standards" :key="item.code"><td>{{ item.code }}<small>{{ item.name }}</small></td><td><UiBadge :tone="item.status === 'active' ? 'green' : 'gray'">{{ item.status === 'active' ? '启用' : '停用' }}</UiBadge></td><td>{{ item.versionCount }} / {{ item.currentVersion }}</td><td>{{ item.clauseCount }}</td><td>{{ item.recordReferenceCount }}</td><td>{{ item.conclusionReferenceCount }}</td><td>{{ new Date(item.updatedAt).toLocaleDateString('zh-CN') }}</td></tr></tbody></table></section></div></template></section>
     </template>
     <template v-else-if="tab === 'open-api' && canOpenApi">
       <OpenApiPanel />
@@ -702,11 +819,39 @@ function toggleRoleCapability(capability, checked) {
 .binding-preview-table, .audit-table-wrap { overflow: auto; }
 .binding-preview-table small, .audit-table-wrap small { display: block; margin-top: 3px; color: var(--muted); font-size: 10px; }
 .audit-detail { max-width: 380px; overflow: hidden; color: #586a84; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.bot-mapping-row { display: grid; grid-template-columns: 150px minmax(180px, 1fr) minmax(220px, 1fr) auto; gap: 8px; align-items: center; padding: 10px; border: 1px solid var(--line); border-radius: 9px; }
+.bot-mapping-row input, .bot-mapping-row select { min-height: 38px; padding: 8px 10px; border: 1px solid #dce3ed; border-radius: 8px; background: #fff; color: var(--ink); }
+.bot-mapping-actions { display: flex; justify-content: space-between; gap: 10px; margin-top: 4px; }
+.governance-bar-row { display: flex; justify-content: space-between; padding: 9px 0; border-top: 1px solid #edf1f6; color: #586a84; font-size: 12px; }
+.governance-bar-row strong { color: var(--primary); }
+.bot-map-list { display: grid; gap: 8px; }
+.bot-map-row { display: grid; grid-template-columns: 125px minmax(150px, 1fr) minmax(180px, 1fr) 76px 52px; gap: 8px; align-items: center; }
+.bot-map-row input, .bot-map-row select { min-height: 38px; padding: 8px 10px; border: 1px solid #dce3ed; border-radius: 8px; background: #fff; color: var(--ink); }
+.standards-governance-panel { display: grid; gap: 16px; }
+.standards-governance-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.standards-governance-grid { display: grid; grid-template-columns: minmax(180px, .35fr) minmax(0, 1fr); gap: 18px; }
+.standards-governance-grid section { padding: 14px; border: 1px solid #e7ecf3; border-radius: 11px; background: #fafbfc; }
+.standards-governance-grid h3 { margin-bottom: 10px; color: #40516d; font-size: 13px; }
+.governance-stat-row { display: flex; justify-content: space-between; padding: 9px 0; border-top: 1px solid #edf1f6; color: var(--muted); font-size: 12px; }
+.governance-stat-row strong { color: var(--ink); }
+.standards-governance-table { overflow: auto; }
+.standards-governance-table small { display: block; margin-top: 3px; color: var(--muted); font-size: 10px; }
+.grant-layout { display: grid; grid-template-columns: minmax(320px, 390px) minmax(0, 1fr); gap: 18px; align-items: start; }
+.grant-editor-panel, .grant-list-panel { display: grid; gap: 14px; }
+.grant-capability-group { display: grid; gap: 7px; }
+.grant-capability-group h3 { color: #60708a; font-size: 12px; }
+.grant-capability-group .capability-option { padding: 9px 10px; }
+.grant-list { display: grid; gap: 8px; }
+.grant-item { display: grid; grid-template-columns: minmax(130px, .8fr) minmax(180px, 1.4fr) minmax(110px, .7fr) auto; gap: 10px; align-items: center; padding: 12px; border: 1px solid var(--line); border-radius: 9px; }
+.grant-item > div:first-child { display: grid; gap: 3px; }
+.grant-item small, .grant-expiry { color: var(--muted); font-size: 10px; }
+.grant-capabilities { display: flex; flex-wrap: wrap; gap: 4px; }
 @media (max-width: 1050px) {
   .feature-workspace, .role-top-grid { grid-template-columns: 1fr; }
   .role-capability-layout { grid-template-columns: 190px minmax(0, 1fr); }
   .binding-list { max-height: none; }
   .governance-check-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .standards-governance-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 720px) {
   .admin-hero { align-items: flex-start; padding: 20px; }
@@ -725,9 +870,14 @@ function toggleRoleCapability(capability, checked) {
   .governance-principles { justify-content: flex-start; max-width: none; }
   .governance-check-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .governance-lower-grid { grid-template-columns: 1fr; }
+  .standards-governance-grid { grid-template-columns: 1fr; }
   .binding-actions { align-items: stretch; flex-direction: column; }
   .binding-actions .inline-check { margin-right: 0; }
   .binding-actions .btn { width: 100%; }
+  .bot-map-row { grid-template-columns: 1fr; }
+  .grant-layout { grid-template-columns: 1fr; }
+  .grant-item { grid-template-columns: 1fr auto; }
+  .grant-capabilities, .grant-expiry { grid-column: 1 / -1; }
 }
 @media (max-width: 480px) {
   .admin-view-tabs { gap: 8px; }
@@ -735,6 +885,7 @@ function toggleRoleCapability(capability, checked) {
   .status-options, .role-selector { grid-template-columns: 1fr; }
   .selected-role-summary { flex-direction: column; }
   .governance-check-grid { grid-template-columns: 1fr; }
+  .standards-governance-stats { grid-template-columns: 1fr; }
   .governance-flow li { grid-template-columns: 26px 1fr; }
   .governance-flow li span { grid-column: 2; }
 }

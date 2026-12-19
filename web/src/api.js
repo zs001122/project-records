@@ -65,6 +65,7 @@ export const api = {
   createStandardVersion: (code, body) => request(`/api/admin/standards/${encodeURIComponent(code)}/versions`, json('POST', body)),
   saveStandardClause: (code, version, clauseNo, body) => request(`/api/admin/standards/${encodeURIComponent(code)}/versions/${encodeURIComponent(version)}/clauses/${encodeURIComponent(clauseNo)}`, json('PUT', body)),
   importStandard: (body) => request('/api/admin/standards/import', json('POST', body)),
+  standardsGovernance: () => request('/api/admin/standards/governance'),
 
   // 结论文档：提交、审核与入库检索
   conclusionDocs: (query = {}) => request('/api/conclusion-docs', { query }),
@@ -104,6 +105,8 @@ export const api = {
   governanceOverview: () => request('/api/admin/governance/overview'),
   projectBindingSummary: () => request('/api/admin/project-bindings/summary'),
   wecomBotStatus: () => request('/api/admin/wecom-bot/status'),
+  wecomBotMappings: () => request('/api/admin/wecom-bot/mappings'),
+  updateWecomBotMappings: (mappings) => request('/api/admin/wecom-bot/mappings', json('PUT', { mappings })),
   auditLogs: (query = {}) => request('/api/admin/audit-logs', { query }),
   previewProjectBindings: (body) => request('/api/admin/project-bindings/preview', json('POST', body)),
   applyProjectBindings: (body) => request('/api/admin/project-bindings/apply', json('POST', body)),
