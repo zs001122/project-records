@@ -82,6 +82,13 @@ try {
   assert.equal(records.totalVisible, 1);
   assert.equal(records.records[0].content, '软件本人记录');
 
+  const unconfirmed = await software.callTool({
+    name: 'product_feature_create',
+    arguments: { projectCode: 'MCP-001', section: 'software', content: '未确认的写入应被阻止' }
+  });
+  assert.equal(unconfirmed.isError, true);
+  assert.match(unconfirmed.content[0].text, /confirmed=true|明确确认|修改平台数据|expected true/);
+
   const created = result(await software.callTool({
     name: 'product_feature_create',
     arguments: { projectCode: 'MCP-001', section: 'software', content: '通过 MCP 提交的软件特征', confirmed: true }

@@ -26,8 +26,15 @@ const excerpt = (value, max) => {
 export function createPlatformMcpServer(client = new PlatformClient()) {
   const server = new McpServer({ name: 'project-records-assistant', version: '1.1.0' });
   const register = (name, options, handler) => {
+    // Any tool that exposes the confirmed literal is a mutation. Keep this guard
+    // centralized so a future write tool cannot accidentally execute without
+    // an explicit confirmation from the caller.
+    const mutation = Object.prototype.hasOwnProperty.call(options.inputSchema || {}, 'confirmed');
     server.registerTool(name, options, async args => {
       try {
+        if (mutation && args?.confirmed !== true) {
+          throw new PlatformError('该操作会修改平台数据，必须先明确确认并传入 confirmed=true');
+        }
         const result = await handler(args);
         return { content: [{ type: 'text', text: text(result) }], structuredContent: { result } };
       } catch (error) {
