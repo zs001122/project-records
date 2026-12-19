@@ -142,7 +142,13 @@ export function createPlatformMcpServer(client = new PlatformClient()) {
   register('product_feature_create', {
     title: '提交产品特征',
     description: '向指定项目板块提交一条文字产品特征。后端校验板块归属和填写开关；自动使用幂等键。',
-    inputSchema: { projectCode, section: z.enum(['software', 'hardware', 'structure', 'id', 'manager', 'product']), content: z.string().trim().min(1).max(20000), confirmed }
+    inputSchema: {
+      projectCode,
+      section: z.enum(['software', 'hardware', 'structure', 'id', 'manager', 'product']),
+      content: z.string().trim().min(1).max(20000),
+      images: z.array(z.string().regex(/^\/uploads\/[A-Za-z0-9._-]+$/)).max(9).optional(),
+      confirmed
+    }
   }, args => client.createRecord(args));
 
   register('record_create', {
@@ -152,7 +158,7 @@ export function createPlatformMcpServer(client = new PlatformClient()) {
       projectCode,
       section: z.enum(['software', 'hardware', 'structure', 'id', 'manager', 'product']),
       type: z.enum(RECORD_TYPES),
-      content: z.string().trim().min(1).max(20000),
+      content: z.string().trim().max(20000).optional(),
       images: z.array(z.string().regex(/^\/uploads\/[A-Za-z0-9._-]+$/)).max(9).optional()
         .describe('先用 image_upload 获取的图片路径，单条记录最多 9 张'),
       tags: z.array(z.string().trim().min(1).max(20)).max(10).optional(),
