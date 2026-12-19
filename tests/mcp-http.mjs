@@ -85,7 +85,11 @@ try {
   tokenDb.close();
 
   const software = await connect(softwareToken);
-  assert.equal((await software.listTools()).tools.length, 31);
+  const remoteTools = await software.listTools();
+  assert.ok(remoteTools.tools.length >= 34);
+  for (const name of ['ingest_messages_list', 'ingest_message_confirm', 'ingest_message_ignore']) {
+    assert.ok(remoteTools.tools.some(tool => tool.name === name), `缺少 MCP 工具 ${name}`);
+  }
   const workspace = result(await software.callTool({ name: 'workspace_get', arguments: {} }));
   assert.equal(workspace.user.id, 'software');
   const created = result(await software.callTool({
@@ -99,7 +103,7 @@ try {
   const admin = await connect(adminToken);
   const users = result(await admin.callTool({ name: 'admin_users_list', arguments: { keyword: '软件' } }));
   assert.equal(users.totalMatched, 1);
-  console.log('远程 MCP 集成测试通过：Bearer 认证、公网配置、31 个工具、短期会话、成员提交和管理员权限均符合预期。');
+  console.log(`远程 MCP 集成测试通过：Bearer 认证、公网配置、${remoteTools.tools.length} 个工具、短期会话、成员提交和管理员权限均符合预期。`);
 } catch (error) {
   console.error(logs);
   throw error;

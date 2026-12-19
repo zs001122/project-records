@@ -17,6 +17,12 @@ const page = {
 const confirmed = z.literal(true).describe('确认执行写操作；仅在用户明确同意当前参数后设为 true');
 const owners = z.record(z.string(), z.object({ id: z.string().min(1), name: z.string().min(1) }))
   .describe('完整负责人映射，键为 software/hardware/structure/id/manager/product');
+const standardClause = z.object({
+  clauseNo: z.string().trim().min(1).max(40),
+  title: z.string().trim().max(200).optional(),
+  content: z.string().trim().min(1).max(20000),
+  sortOrder: z.number().int().optional()
+});
 const text = value => JSON.stringify(value, null, 2);
 const excerpt = (value, max) => {
   const content = String(value || '');
@@ -55,6 +61,49 @@ export function createPlatformMcpServer(client = new PlatformClient()) {
     description: '获取当前身份权限范围内的项目统计、板块分布、七日趋势、活跃情况和最新动态。',
     inputSchema: {}
   }, () => client.dashboard());
+
+  register('ingest_messages_list', {
+    title: '查询企微待归类消息',
+    description: '查询当前身份有权限处理的企微机器人消息。默认返回待归类消息，可按待处理、已入库、已忽略或全部状态分页查询。',
+    inputSchema: {
+      status: z.enum(['pending', 'accepted', 'ignored', 'all']).optional(),
+      ...page
+    }
+  }, args => client.ingestMessages(args));
+
+  register('ingest_message_confirm', {
+    title: '确认企微消息入库',
+    description: '把一条待归类企微消息转换为正式研发过程记录。项目、板块、记录类型和标准引用由后端按当前会话权限校验，必须先明确确认并传入 confirmed=true。',
+    inputSchema: {
+      id: z.number().int().positive(),
+      projectCode: projectCode.optional(),
+      section: z.enum(['software', 'hardware', 'structure', 'id', 'manager', 'product']),
+      type: z.enum(RECORD_TYPES).optional(),
+      content: z.string().trim().min(1).max(20000).optional(),
+      tags: z.array(z.string().trim().min(1).max(20)).max(10).optional(),
+      taskId: z.string().trim().max(40).nullable().optional(),
+      standardRefs: z.array(z.string().trim().regex(/^[^\s@]+@[^\s@:]+:[^\s@:]+$/)).max(20).optional()
+        .describe('标准条款引用，格式 标准编码@版本:条款号，例如 HW-SCH@V1.0:2.1'),
+      note: z.string().trim().max(500).optional(),
+      confirmed
+    }
+  }, async args => {
+    const { id, confirmed: _confirmed, ...body } = args;
+    return client.confirmIngestMessage(id, body);
+  });
+
+  register('ingest_message_ignore', {
+    title: '忽略企微待归类消息',
+    description: '把当前身份有权限处理的一条待归类企微消息标记为已忽略，并保留处理备注。必须先明确确认并传入 confirmed=true。',
+    inputSchema: {
+      id: z.number().int().positive(),
+      note: z.string().trim().max(500).optional(),
+      confirmed
+    }
+  }, async args => {
+    const { id, note = '', confirmed: _confirmed } = args;
+    return client.ignoreIngestMessage(id, note);
+  });
 
   register('project_records_list', {
     title: '查询项目研发过程记录',
@@ -104,6 +153,8 @@ export function createPlatformMcpServer(client = new PlatformClient()) {
       section: z.enum(['software', 'hardware', 'structure', 'id', 'manager', 'product']),
       type: z.enum(RECORD_TYPES),
       content: z.string().trim().min(1).max(20000),
+      images: z.array(z.string().regex(/^\/uploads\/[A-Za-z0-9._-]+$/)).max(9).optional()
+        .describe('先用 image_upload 获取的图片路径，单条记录最多 9 张'),
       tags: z.array(z.string().trim().min(1).max(20)).max(10).optional(),
       taskId: z.string().trim().max(40).nullable().optional(),
       standardRefs: z.array(z.string().trim().regex(/^[^\s@]+@[^\s@:]+:[^\s@:]+$/)).max(20).optional()
@@ -111,6 +162,31 @@ export function createPlatformMcpServer(client = new PlatformClient()) {
       confirmed
     }
   }, args => client.createTypedRecord(args));
+
+  register('record_update', {
+    title: '编辑研发过程记录',
+    description: '编辑自己提交的一条研发过程记录。为避免隐式清空，需同时提供完整文字内容和当前图片路径列表；图片应先通过 image_upload 上传。',
+    inputSchema: {
+      recordId: z.number().int().positive(),
+      content: z.string().trim().max(20000),
+      images: z.array(z.string().regex(/^\/uploads\/[A-Za-z0-9._-]+$/)).max(9)
+        .describe('当前记录的完整图片路径列表，没有图片时传空数组'),
+      taskId: z.string().trim().max(40).nullable().optional(),
+      tags: z.array(z.string().trim().min(1).max(20)).max(10).optional(),
+      standardRefs: z.array(z.string().trim().regex(/^[^\s@]+@[^\s@:]+:[^\s@:]+$/)).max(20).optional()
+        .describe('标准条款引用，格式 标准编码@版本:条款号，例如 HW-SCH@V1.0:2.1'),
+      confirmed
+    }
+  }, async args => {
+    const { recordId, confirmed: _confirmed, ...body } = args;
+    return client.updateRecord(recordId, body);
+  });
+
+  register('record_delete', {
+    title: '删除研发过程记录',
+    description: '删除自己提交的一条研发过程记录，并清理该记录关联的未被其他记录引用的图片。删除不可恢复。',
+    inputSchema: { recordId: z.number().int().positive(), confirmed }
+  }, args => client.deleteRecord(args.recordId));
 
   register('project_reports_list', {
     title: '查询项目报告列表',
@@ -157,6 +233,60 @@ export function createPlatformMcpServer(client = new PlatformClient()) {
     inputSchema: { projectCode }
   }, args => client.spreadLinks(args.projectCode));
 
+  register('spread_link_create', {
+    title: '登记项目表格链接',
+    description: '在项目下登记一个滚动跟进表格链接。平台只保存链接和负责人，不读取表格内容。',
+    inputSchema: {
+      projectCode,
+      name: z.string().trim().min(1).max(100),
+      url: z.string().trim().url().max(500),
+      ownerId: z.string().trim().max(64).optional(),
+      note: z.string().trim().max(200).optional(),
+      confirmed
+    }
+  }, async args => {
+    const { projectCode: code, confirmed: _confirmed, ...body } = args;
+    return client.createSpreadLink(code, body);
+  });
+
+  register('spread_link_update', {
+    title: '编辑项目表格链接',
+    description: '完整更新项目下的表格链接名称、地址、负责人和备注。需提供完整字段，避免遗漏字段被清空。',
+    inputSchema: {
+      linkId: z.number().int().positive(),
+      name: z.string().trim().min(1).max(100),
+      url: z.string().trim().url().max(500),
+      ownerId: z.string().trim().max(64).nullable(),
+      note: z.string().trim().max(200),
+      confirmed
+    }
+  }, async args => {
+    const { linkId, confirmed: _confirmed, ...body } = args;
+    return client.updateSpreadLink(linkId, body);
+  });
+
+  register('spread_link_delete', {
+    title: '删除项目表格链接',
+    description: '删除项目登记的表格链接。删除不可恢复。',
+    inputSchema: { linkId: z.number().int().positive(), confirmed }
+  }, args => client.deleteSpreadLink(args.linkId));
+
+  register('image_upload', {
+    title: '上传记录图片',
+    description: '上传一张图片并返回临时路径和令牌。上传后需在 record_create 或 record_update 中绑定，未绑定图片会自动回收。',
+    inputSchema: {
+      data: z.string().trim().min(1).max(25_000_000)
+        .describe('图片 data URL，例如 data:image/png;base64,...，支持 png/jpeg/gif/webp/bmp'),
+      confirmed
+    }
+  }, args => client.uploadImage(args.data));
+
+  register('image_delete', {
+    title: '移除记录图片',
+    description: '移除当前身份上传且尚未绑定记录的图片。已绑定图片请通过 record_update 移除。',
+    inputSchema: { token: z.string().trim().min(1).max(100), confirmed }
+  }, args => client.deleteImage(args.token));
+
   register('standards_list', {
     title: '检索评审标准',
     description: '按编码、名称、分类或条款内容检索启用中的评审标准，返回当前版本和条款数量。',
@@ -174,6 +304,224 @@ export function createPlatformMcpServer(client = new PlatformClient()) {
       version: z.string().trim().max(32).optional()
     }
   }, args => client.standard(args.code, args.version));
+
+  register('standards_governance_get', {
+    title: '获取标准库治理统计',
+    description: '管理员获取标准数量、版本和条款数量、分类分布，以及研发记录和结论文档中的标准引用统计。',
+    inputSchema: {}
+  }, () => client.standardsGovernance());
+
+  register('standard_create', {
+    title: '创建评审标准',
+    description: '管理员创建一个评审标准及其首个版本。写入前请确认编码、版本和全部条款内容。',
+    inputSchema: {
+      code: z.string().trim().min(1).max(64).regex(/^[A-Za-z0-9._-]+$/),
+      name: z.string().trim().min(1).max(200),
+      category: z.string().trim().max(100).optional(),
+      description: z.string().trim().max(1000).optional(),
+      version: z.string().trim().min(1).max(32).optional(),
+      note: z.string().trim().max(500).optional(),
+      clauses: z.array(standardClause).min(1).max(2000),
+      confirmed
+    }
+  }, async args => {
+    const { confirmed: _confirmed, ...body } = args;
+    return client.createStandard(body);
+  });
+
+  register('standard_update', {
+    title: '更新评审标准元数据',
+    description: '管理员更新标准名称、分类、说明、当前版本或启用状态。切换当前版本前请先用 standard_get 确认版本存在。',
+    inputSchema: {
+      code: z.string().trim().min(1).max(64),
+      name: z.string().trim().min(1).max(200).optional(),
+      category: z.string().trim().max(100).optional(),
+      description: z.string().trim().max(1000).optional(),
+      currentVersion: z.string().trim().min(1).max(32).optional(),
+      status: z.enum(['active', 'disabled']).optional(),
+      confirmed
+    }
+  }, async args => {
+    const { code, confirmed: _confirmed, ...body } = args;
+    return client.updateStandard(code, body);
+  });
+
+  register('standard_version_create', {
+    title: '创建评审标准版本',
+    description: '管理员为已有标准新增完整版本和条款。默认将新版本切换为当前版本，可显式传 makeCurrent=false 保留原当前版本。',
+    inputSchema: {
+      code: z.string().trim().min(1).max(64),
+      version: z.string().trim().min(1).max(32),
+      note: z.string().trim().max(500).optional(),
+      makeCurrent: z.boolean().optional(),
+      clauses: z.array(standardClause).min(1).max(2000),
+      confirmed
+    }
+  }, async args => {
+    const { code, confirmed: _confirmed, ...body } = args;
+    return client.createStandardVersion(code, body);
+  });
+
+  register('standard_clause_update', {
+    title: '更新评审标准条款',
+    description: '管理员更新指定标准版本的条款标题、内容和排序。条款不存在时会按接口规则创建，写入前请确认标准编码、版本和条款编号。',
+    inputSchema: {
+      code: z.string().trim().min(1).max(64),
+      version: z.string().trim().min(1).max(32),
+      clauseNo: z.string().trim().min(1).max(40),
+      title: z.string().trim().max(200).optional(),
+      content: z.string().trim().max(20000).optional(),
+      sortOrder: z.number().int().optional(),
+      confirmed
+    }
+  }, async args => {
+    const { code, version, clauseNo, confirmed: _confirmed, ...body } = args;
+    return client.updateStandardClause(code, version, clauseNo, body);
+  });
+
+  register('standard_import', {
+    title: '批量导入评审标准',
+    description: '管理员从 Markdown、UTF-8 CSV 或 xlsx 的 Base64 内容导入一个标准版本。已存在的同编码同版本不会覆盖。',
+    inputSchema: {
+      code: z.string().trim().min(1).max(64).regex(/^[A-Za-z0-9._-]+$/),
+      name: z.string().trim().max(200).optional(),
+      category: z.string().trim().max(100).optional(),
+      description: z.string().trim().max(1000).optional(),
+      version: z.string().trim().min(1).max(32),
+      note: z.string().trim().max(500).optional(),
+      format: z.enum(['markdown', 'csv', 'xlsx']),
+      content: z.string().min(1).max(5000000),
+      fileName: z.string().trim().max(255).optional(),
+      makeCurrent: z.boolean().optional(),
+      confirmed
+    }
+  }, async args => {
+    const { confirmed: _confirmed, ...body } = args;
+    return client.importStandard(body);
+  });
+
+  register('governance_overview', {
+    title: '获取治理总览',
+    description: '管理员获取项目人员绑定、企微机器人、待归类消息、用户状态、功能覆盖和最近审计记录的总览。',
+    inputSchema: {}
+  }, () => client.governanceOverview());
+
+  register('audit_logs_list', {
+    title: '查询审计日志',
+    description: '管理员分页查询平台审计日志，可按动作、操作者或目标类型筛选。',
+    inputSchema: {
+      ...page,
+      action: z.string().trim().max(100).optional(),
+      actorId: z.string().trim().max(100).optional(),
+      targetType: z.string().trim().max(100).optional()
+    }
+  }, args => client.auditLogs(args));
+
+  register('wecom_bot_mappings_get', {
+    title: '查询企微群会话映射',
+    description: '管理员获取企微机器人会话到项目的映射，并返回可选项目清单。',
+    inputSchema: {}
+  }, () => client.wecomBotMappings());
+
+  register('wecom_bot_mappings_set', {
+    title: '维护企微群会话映射',
+    description: '管理员完整替换企微机器人会话到项目的映射。提交空数组会清空数据库映射，写入前请确认完整列表。',
+    inputSchema: {
+      mappings: z.array(z.object({
+        keyType: z.enum(['chatid', 'aibotid']),
+        keyValue: z.string().trim().min(1).max(200),
+        projectCode
+      })).max(1000),
+      confirmed
+    }
+  }, async args => client.updateWecomBotMappings(args.mappings));
+
+  register('techexcel_import', {
+    title: '导入并预处理 TechExcel 数据',
+    description: '管理员上传 TechExcel 导出的 CSV 原始内容，先经过预处理层再落地项目和任务。content 支持 UTF-8 文本或 Base64，dryRun=true 只预览不写入，force=true 允许相同文件重新导入。',
+    inputSchema: {
+      content: z.string().min(1).max(10000000),
+      encoding: z.enum(['utf8', 'base64']).optional(),
+      fileName: z.string().trim().max(255).optional(),
+      force: z.boolean().optional(),
+      dryRun: z.boolean().optional(),
+      confirmed
+    }
+  }, async args => {
+    const { confirmed: _confirmed, ...body } = args;
+    return client.techexcelImport(body);
+  });
+
+  register('techexcel_runs_list', {
+    title: '查询 TechExcel 导入批次',
+    description: '管理员查询最近 TechExcel 导入批次、规则版本、预处理版本、落地统计和错误摘要。',
+    inputSchema: { limit: z.number().int().min(1).max(50).optional() }
+  }, args => client.techexcelRuns(args));
+
+  register('techexcel_preprocess_list', {
+    title: '查询 TechExcel 预处理明细',
+    description: '管理员按导入批次分页查看原始行、标准化结果、错误和警告，用于确认字段预留和清洗质量。',
+    inputSchema: { runId: z.number().int().positive(), status: z.string().trim().max(30).optional(), ...page }
+  }, args => {
+    const { runId, ...query } = args;
+    return client.techexcelPreprocess(runId, query);
+  });
+
+  register('techexcel_rules_get', {
+    title: '获取 TechExcel 导入规则',
+    description: '管理员读取当前导入规则、预处理字段映射、默认值和规则版本。',
+    inputSchema: {}
+  }, () => client.techexcelRules());
+
+  register('techexcel_rules_set', {
+    title: '维护 TechExcel 导入规则',
+    description: '管理员按小节更新 TechExcel 清洗、窗口、状态、负责人和预处理字段映射规则。只更新传入小节，必须先明确确认。',
+    inputSchema: { rules: z.record(z.string(), z.any()), confirmed }
+  }, async args => client.updateTechexcelRules(args.rules));
+
+  register('techexcel_aliases_list', {
+    title: '查询 TechExcel 姓名别名',
+    description: '管理员查询 TechExcel 原始负责人姓名与平台用户的映射状态。',
+    inputSchema: {}
+  }, () => client.techexcelAliases());
+
+  register('techexcel_alias_set', {
+    title: '设置 TechExcel 姓名别名',
+    description: '管理员将 TechExcel 原始负责人姓名映射到平台用户，或传空 userId 确认不映射，并回填已有任务。',
+    inputSchema: { rawName: z.string().trim().min(1).max(100), userId: z.string().trim().max(100).optional(), confirmed }
+  }, async args => {
+    const { rawName, userId = '', confirmed: _confirmed } = args;
+    return client.updateTechexcelAlias(rawName, userId);
+  });
+
+  register('project_binding_summary', {
+    title: '获取项目人员绑定摘要',
+    description: '管理员查看项目负责人绑定覆盖情况、缺失板块和 TechExcel 来源同步概况。',
+    inputSchema: {}
+  }, () => client.projectBindingSummary());
+
+  register('project_bindings_preview', {
+    title: '预览项目人员绑定',
+    description: '管理员根据可配置字段映射预览项目与人员绑定，返回未匹配、冲突、保留和可落地行，不写入数据。',
+    inputSchema: {
+      rows: z.array(z.record(z.string(), z.any())).max(10000),
+      mapping: z.record(z.string(), z.any()).optional()
+    }
+  }, async args => client.previewProjectBindings(args.rows, args.mapping || {}));
+
+  register('project_bindings_apply', {
+    title: '落地项目人员绑定',
+    description: '管理员把预览确认后的项目人员绑定写入项目负责人。默认不创建缺失项目，不覆盖已有负责人，必须先明确确认。',
+    inputSchema: {
+      rows: z.array(z.record(z.string(), z.any())).max(10000),
+      mapping: z.record(z.string(), z.any()).optional(),
+      createMissingProjects: z.boolean().optional(),
+      confirmed
+    }
+  }, async args => {
+    const { rows, mapping = {}, createMissingProjects = false, confirmed: _confirmed } = args;
+    return client.applyProjectBindings(rows, mapping, createMissingProjects);
+  });
 
   register('conclusion_docs_list', {
     title: '查询结论文档',
