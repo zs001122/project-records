@@ -105,6 +105,8 @@ export const api = {
   projectBindingSummary: () => request('/api/admin/project-bindings/summary'),
   wecomBotStatus: () => request('/api/admin/wecom-bot/status'),
   auditLogs: (query = {}) => request('/api/admin/audit-logs', { query }),
+  previewProjectBindings: (body) => request('/api/admin/project-bindings/preview', json('POST', body)),
+  applyProjectBindings: (body) => request('/api/admin/project-bindings/apply', json('POST', body)),
 
   // techexcel 导入与处理规则（管理员）
   importTechExcel: (file, { force = false, dryRun = false } = {}) => request('/api/admin/techexcel/import', {

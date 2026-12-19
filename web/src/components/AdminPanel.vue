@@ -21,6 +21,8 @@ const canGovernance = computed(() => canRoles.value || canFeatures.value);
 const tab = computed(() => {
   const fallback = canGovernance.value ? 'governance' : 'features';
   if (props.section === 'open-api') return canOpenApi.value ? 'open-api' : fallback;
+  if (props.section === 'audit') return canRoles.value ? 'audit' : fallback;
+  if (props.section === 'bindings') return canRoles.value ? 'bindings' : fallback;
   return ['governance', 'features', 'roles', 'techexcel'].includes(props.section) ? props.section : fallback;
 });
 function selectTab(key) {
@@ -32,6 +34,14 @@ const error = ref('');
 const notice = ref('');
 const featureData = ref(null);
 const roleData = ref(null);
+const governanceData = ref(null);
+const auditData = ref(null);
+const auditLoading = ref(false);
+const bindingRows = ref([]);
+const bindingText = ref('');
+const bindingPreview = ref(null);
+const bindingBusy = ref(false);
+const bindingCreateMissing = ref(false);
 
 const featureKey = ref('record.product_feature.write');
 const scope = ref('global');
@@ -77,7 +87,8 @@ const capabilityGroups = computed(() => {
   return groups;
 });
 const projectBindingSummary = computed(() => {
-  const summary = { total: props.ctx.projects?.length || 0, complete: 0, incomplete: 0, stale: 0 };
+  const summary = { total: governanceData.value?.binding?.total || props.ctx.projects?.length || 0, complete: governanceData.value?.binding?.statuses?.complete || 0, incomplete: governanceData.value?.binding?.statuses?.incomplete || 0, stale: governanceData.value?.binding?.statuses?.stale || 0 };
+  if (governanceData.value?.binding) return summary;
   for (const project of props.ctx.projects || []) {
     const status = project.ownerBinding?.status || 'incomplete';
     if (status === 'complete') summary.complete += 1;
@@ -88,10 +99,10 @@ const projectBindingSummary = computed(() => {
 });
 const governanceChecks = computed(() => [
   { key: 'identity', label: '身份与权限', detail: '平台用户、系统角色和功能策略', status: roleData.value || featureData.value ? 'ready' : 'pending', action: canRoles.value ? 'roles' : 'features' },
-  { key: 'binding', label: '项目与人员绑定', detail: `${projectBindingSummary.value.complete}/${projectBindingSummary.value.total} 个项目完成负责人绑定`, status: projectBindingSummary.value.stale || projectBindingSummary.value.incomplete ? 'attention' : 'ready', action: 'projects' },
+  { key: 'binding', label: '项目与人员绑定', detail: `${projectBindingSummary.value.complete}/${projectBindingSummary.value.total} 个项目完成负责人绑定`, status: projectBindingSummary.value.stale || projectBindingSummary.value.incomplete ? 'attention' : 'ready', action: 'bindings' },
   { key: 'source', label: 'TechExcel 原始数据', detail: '原始快照、预处理规则和逐行审计', status: canRoles.value ? 'ready' : 'pending', action: canRoles.value ? 'techexcel' : 'features' },
-  { key: 'wecom', label: '企微机器人采集', detail: '回调验签、消息幂等和待归类入库', status: 'ready', action: 'inbox' },
-  { key: 'trace', label: '审计与开放接口', detail: '操作审计、只读令牌和维度快照', status: canOpenApi.value ? 'ready' : 'pending', action: canOpenApi.value ? 'open-api' : canRoles.value ? 'roles' : 'features' }
+  { key: 'wecom', label: '企微机器人采集', detail: governanceData.value?.bot?.configured ? `已配置，${governanceData.value.ingest?.pending || 0} 条消息待处理` : '尚未配置回调凭证', status: governanceData.value?.bot?.configured ? 'ready' : 'attention', action: 'inbox' },
+  { key: 'trace', label: '审计与开放接口', detail: `${governanceData.value?.recentAudit?.length || 0} 条最近操作，开放接口${canOpenApi.value ? '可用' : '待配置'}`, status: governanceData.value?.recentAudit ? 'ready' : 'pending', action: 'audit' }
 ]);
 const governanceReadyCount = computed(() => governanceChecks.value.filter(item => item.status === 'ready').length);
 function governanceStatusLabel(status) {
@@ -102,7 +113,7 @@ function governanceStatusTone(status) {
 }
 function governanceAction(action) {
   if (action === 'projects' || action === 'inbox') return navigate({ name: action });
-  if (['governance', 'features', 'roles', 'techexcel', 'open-api'].includes(action)) return selectTab(action);
+  if (['governance', 'features', 'roles', 'techexcel', 'open-api', 'audit', 'bindings'].includes(action)) return selectTab(action);
 }
 
 function userName(id) {
@@ -120,11 +131,12 @@ watch(scope, () => { targetKey.value = ''; featureUserDirty.value = false; });
 watch(userId, id => {
   selectedRoles.value = systemUserRoles.value.filter(item => item.user_id === id).map(item => item.role_key);
 });
-watch(tab, () => { error.value = ''; notice.value = ''; });
+watch(tab, () => { error.value = ''; notice.value = ''; if (tab.value === 'audit') loadAudit(); });
 
 async function load() {
   loading.value = true; error.value = '';
   try {
+    if (canRoles.value) governanceData.value = await api.governanceOverview();
     if (canFeatures.value) featureData.value = await api.adminFeatures();
     if (canRoles.value) {
       roleData.value = await api.adminRoles();
@@ -134,6 +146,42 @@ async function load() {
   finally { loading.value = false; }
 }
 onMounted(load);
+
+async function loadAudit() {
+  auditLoading.value = true;
+  try { auditData.value = await api.auditLogs({ pageSize: 50 }); }
+  catch (e) { error.value = e.message; }
+  finally { auditLoading.value = false; }
+}
+
+function parseBindingRows() {
+  try {
+    const value = JSON.parse(bindingText.value || '[]');
+    if (!Array.isArray(value)) throw new Error('必须是数组');
+    bindingRows.value = value;
+    error.value = '';
+  } catch (e) { error.value = `绑定数据 JSON 无法解析：${e.message}`; }
+}
+async function previewProjectBindings() {
+  parseBindingRows();
+  if (!bindingRows.value.length) return;
+  bindingBusy.value = true;
+  try { bindingPreview.value = await api.previewProjectBindings({ rows: bindingRows.value }); }
+  catch (e) { error.value = e.message; }
+  finally { bindingBusy.value = false; }
+}
+async function applyProjectBindings() {
+  if (!bindingPreview.value) return;
+  bindingBusy.value = true;
+  try {
+    const result = await api.applyProjectBindings({ rows: bindingRows.value, createMissingProjects: bindingCreateMissing.value });
+    bindingPreview.value = result;
+    notice.value = `负责人绑定已应用：${result.applied.length} 个项目，跳过 ${result.skipped.length} 个项目。`;
+    governanceData.value = await api.governanceOverview();
+    emit('changed');
+  } catch (e) { error.value = e.message; }
+  finally { bindingBusy.value = false; }
+}
 
 async function syncUsers() {
   saving.value = true; error.value = ''; notice.value = '';
@@ -230,6 +278,14 @@ function toggleRoleCapability(capability, checked) {
         <button v-if="canRoles" :class="{ active: tab === 'techexcel' }" @click="selectTab('techexcel')">
           <AppIcon name="database" :size="15" />
           <span>techexcel 导入<small>导入、规则与姓名映射</small></span>
+        </button>
+        <button v-if="canRoles" :class="{ active: tab === 'bindings' }" @click="selectTab('bindings')">
+          <AppIcon name="link" :size="15" />
+          <span>项目人员绑定<small>预览、冲突与应用</small></span>
+        </button>
+        <button v-if="canRoles" :class="{ active: tab === 'audit' }" @click="selectTab('audit')">
+          <AppIcon name="report" :size="15" />
+          <span>审计追溯<small>查看治理操作记录</small></span>
         </button>
         <button v-if="canOpenApi" :class="{ active: tab === 'open-api' }" @click="selectTab('open-api')">
           <AppIcon name="link" :size="15" />
@@ -499,6 +555,20 @@ function toggleRoleCapability(capability, checked) {
     <template v-else-if="tab === 'techexcel' && canRoles">
       <TechExcelPanel />
     </template>
+    <template v-else-if="tab === 'bindings' && canRoles">
+      <section class="panel governance-binding-panel">
+        <div class="panel-head"><div><div class="section-eyebrow">PROJECT OWNER BINDING</div><h2>项目与人员绑定</h2><p class="muted">先粘贴源数据并预览匹配结果，确认缺失、未匹配和冲突后再应用。默认不创建新项目、不覆盖已有负责人。</p></div></div>
+        <label class="admin-field"><span>源数据 JSON 数组</span><textarea v-model="bindingText" rows="8" placeholder='[{"project_code":"P001","project_name":"示例项目","owner_software":"工号或姓名"}]'></textarea></label>
+        <div class="binding-actions"><label class="inline-check"><input v-model="bindingCreateMissing" type="checkbox" /> 允许创建缺失项目</label><button class="btn btn-secondary" :disabled="bindingBusy" @click="previewProjectBindings">{{ bindingBusy ? '处理中…' : '预览绑定结果' }}</button><button class="btn btn-primary" :disabled="bindingBusy || !bindingPreview" @click="applyProjectBindings">应用可匹配绑定</button></div>
+        <div v-if="bindingPreview" class="binding-preview">
+          <div class="binding-preview-summary"><UiBadge tone="blue">总计 {{ bindingPreview.summary.total }}</UiBadge><UiBadge tone="green">可应用 {{ bindingPreview.summary.applicable }}</UiBadge><UiBadge tone="amber">未匹配 {{ bindingPreview.summary.unresolved }}</UiBadge><UiBadge tone="red">冲突 {{ bindingPreview.summary.conflicts }}</UiBadge></div>
+          <div class="binding-preview-table"><table class="tx-table"><thead><tr><th>项目</th><th>状态</th><th>拟绑定</th><th>缺失/未匹配</th></tr></thead><tbody><tr v-for="row in bindingPreview.rows" :key="row.rowNumber"><td>{{ row.projectCode || '未提供编码' }}<small>{{ row.projectName }}</small></td><td><UiBadge :tone="row.canApply ? 'green' : row.conflicts.length ? 'red' : 'amber'">{{ row.canApply ? '可应用' : row.exists ? '需处理' : '项目不存在' }}</UiBadge></td><td>{{ Object.keys(row.proposedOwners || {}).join('、') || '—' }}</td><td>{{ [...(row.missingAfter || []), ...(row.unresolved || []).map(item => `${item.role}:${item.value}`)].join('、') || '—' }}</td></tr></tbody></table></div>
+        </div>
+      </section>
+    </template>
+    <template v-else-if="tab === 'audit' && canRoles">
+      <section class="panel audit-panel"><div class="panel-head"><div><div class="section-eyebrow">AUDIT TRAIL</div><h2>审计追溯</h2><p class="muted">记录角色、功能、项目、导入和消息治理操作。敏感令牌不会出现在列表中。</p></div><button class="btn btn-mini" :disabled="auditLoading" @click="loadAudit">刷新</button></div><div v-if="auditLoading" class="state-box">正在加载审计记录…</div><div v-else-if="!auditData?.rows?.length" class="empty-inline">暂无审计记录。</div><div v-else class="audit-table-wrap"><table class="tx-table"><thead><tr><th>时间</th><th>操作人</th><th>动作</th><th>对象</th><th>详情</th></tr></thead><tbody><tr v-for="row in auditData.rows" :key="row.id"><td>{{ new Date(row.createdAt).toLocaleString('zh-CN') }}</td><td>{{ row.actorName }}<small>{{ row.actorId }}</small></td><td><span class="code">{{ row.action }}</span></td><td>{{ row.targetType }} / {{ row.targetId }}</td><td class="audit-detail">{{ typeof row.detail === 'string' ? row.detail : JSON.stringify(row.detail) }}</td></tr></tbody></table></div></section>
+    </template>
     <template v-else-if="tab === 'open-api' && canOpenApi">
       <OpenApiPanel />
     </template>
@@ -624,6 +694,14 @@ function toggleRoleCapability(capability, checked) {
 .capability-group > h3 { margin-bottom: 9px; color: #60708a; font-size: 12px; }
 .capability-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .capability-option { padding: 11px 12px; }
+.governance-binding-panel, .audit-panel { display: grid; gap: 16px; }
+.governance-binding-panel textarea { width: 100%; padding: 10px 11px; border: 1px solid #dce3ed; border-radius: 9px; background: #fff; color: var(--ink); font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
+.binding-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.binding-actions .inline-check { margin-right: auto; }
+.binding-preview-summary { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.binding-preview-table, .audit-table-wrap { overflow: auto; }
+.binding-preview-table small, .audit-table-wrap small { display: block; margin-top: 3px; color: var(--muted); font-size: 10px; }
+.audit-detail { max-width: 380px; overflow: hidden; color: #586a84; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 1050px) {
   .feature-workspace, .role-top-grid { grid-template-columns: 1fr; }
   .role-capability-layout { grid-template-columns: 190px minmax(0, 1fr); }
@@ -647,6 +725,9 @@ function toggleRoleCapability(capability, checked) {
   .governance-principles { justify-content: flex-start; max-width: none; }
   .governance-check-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .governance-lower-grid { grid-template-columns: 1fr; }
+  .binding-actions { align-items: stretch; flex-direction: column; }
+  .binding-actions .inline-check { margin-right: 0; }
+  .binding-actions .btn { width: 100%; }
 }
 @media (max-width: 480px) {
   .admin-view-tabs { gap: 8px; }
