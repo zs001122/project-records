@@ -6,6 +6,7 @@ import UserSelect from './UserSelect.vue';
 import TechExcelPanel from './TechExcelPanel.vue';
 import OpenApiPanel from './OpenApiPanel.vue';
 import AppIcon from './ui/AppIcon.vue';
+import UiBadge from './ui/UiBadge.vue';
 
 const props = defineProps({
   ctx: { type: Object, required: true },
@@ -16,10 +17,11 @@ const emit = defineEmits(['close', 'changed']);
 const canRoles = computed(() => !!props.ctx.features?.['admin.project.manage']);
 const canFeatures = computed(() => !!props.ctx.features?.['admin.feature.manage']);
 const canOpenApi = computed(() => canRoles.value && !!props.ctx.user.isAdmin);
+const canGovernance = computed(() => canRoles.value || canFeatures.value);
 const tab = computed(() => {
-  const fallback = canFeatures.value ? 'features' : 'roles';
+  const fallback = canGovernance.value ? 'governance' : 'features';
   if (props.section === 'open-api') return canOpenApi.value ? 'open-api' : fallback;
-  return ['features', 'roles', 'techexcel'].includes(props.section) ? props.section : fallback;
+  return ['governance', 'features', 'roles', 'techexcel'].includes(props.section) ? props.section : fallback;
 });
 function selectTab(key) {
   navigate({ name: 'admin', params: { section: key } });
@@ -74,6 +76,34 @@ const capabilityGroups = computed(() => {
   }
   return groups;
 });
+const projectBindingSummary = computed(() => {
+  const summary = { total: props.ctx.projects?.length || 0, complete: 0, incomplete: 0, stale: 0 };
+  for (const project of props.ctx.projects || []) {
+    const status = project.ownerBinding?.status || 'incomplete';
+    if (status === 'complete') summary.complete += 1;
+    else if (status === 'stale') summary.stale += 1;
+    else summary.incomplete += 1;
+  }
+  return summary;
+});
+const governanceChecks = computed(() => [
+  { key: 'identity', label: '身份与权限', detail: '平台用户、系统角色和功能策略', status: roleData.value || featureData.value ? 'ready' : 'pending', action: canRoles.value ? 'roles' : 'features' },
+  { key: 'binding', label: '项目与人员绑定', detail: `${projectBindingSummary.value.complete}/${projectBindingSummary.value.total} 个项目完成负责人绑定`, status: projectBindingSummary.value.stale || projectBindingSummary.value.incomplete ? 'attention' : 'ready', action: 'projects' },
+  { key: 'source', label: 'TechExcel 原始数据', detail: '原始快照、预处理规则和逐行审计', status: canRoles.value ? 'ready' : 'pending', action: canRoles.value ? 'techexcel' : 'features' },
+  { key: 'wecom', label: '企微机器人采集', detail: '回调验签、消息幂等和待归类入库', status: 'ready', action: 'inbox' },
+  { key: 'trace', label: '审计与开放接口', detail: '操作审计、只读令牌和维度快照', status: canOpenApi.value ? 'ready' : 'pending', action: canOpenApi.value ? 'open-api' : canRoles.value ? 'roles' : 'features' }
+]);
+const governanceReadyCount = computed(() => governanceChecks.value.filter(item => item.status === 'ready').length);
+function governanceStatusLabel(status) {
+  return status === 'ready' ? '已具备' : status === 'attention' ? '需要处理' : '待配置';
+}
+function governanceStatusTone(status) {
+  return status === 'ready' ? 'green' : status === 'attention' ? 'amber' : 'gray';
+}
+function governanceAction(action) {
+  if (action === 'projects' || action === 'inbox') return navigate({ name: action });
+  if (['governance', 'features', 'roles', 'techexcel', 'open-api'].includes(action)) return selectTab(action);
+}
 
 function userName(id) {
   return roleData.value?.users.find(user => user.id === id)?.name || id || '系统';
@@ -185,6 +215,10 @@ function toggleRoleCapability(capability, checked) {
 
     <div class="admin-layout">
       <nav class="admin-subnav" aria-label="角色与功能管理">
+        <button v-if="canGovernance" :class="{ active: tab === 'governance' }" @click="selectTab('governance')">
+          <AppIcon name="dashboard" :size="15" />
+          <span>治理总览<small>采集、权限与数据状态</small></span>
+        </button>
         <button v-if="canFeatures" :class="{ active: tab === 'features' }" @click="selectTab('features')">
           <AppIcon name="settings" :size="15" />
           <span>功能开关<small>全局 / 项目 / 用户策略</small></span>
@@ -211,6 +245,36 @@ function toggleRoleCapability(capability, checked) {
       页面数据尚未加载。
       <button class="btn" @click="load">重新加载</button>
     </div>
+
+    <template v-else-if="tab === 'governance'">
+      <section class="stats-grid admin-stats governance-stats">
+        <div class="stat-card"><div class="stat-label">治理项</div><div class="stat-value">{{ governanceChecks.length }}</div><div class="stat-note">一期采集与基础治理范围</div></div>
+        <div class="stat-card"><div class="stat-label">已具备</div><div class="stat-value text-success">{{ governanceReadyCount }}</div><div class="stat-note">已完成基础能力建设</div></div>
+        <div class="stat-card"><div class="stat-label">项目负责人完整</div><div class="stat-value">{{ projectBindingSummary.complete }} / {{ projectBindingSummary.total }}</div><div class="stat-note">剩余 {{ projectBindingSummary.incomplete + projectBindingSummary.stale }} 个项目需处理</div></div>
+      </section>
+
+      <section class="panel governance-intro">
+        <div>
+          <div class="section-eyebrow">GOVERNANCE CENTER</div>
+          <h2>采集与基础治理总览</h2>
+          <p class="muted">先确认身份权限、项目人员绑定、原始数据预处理和企微消息入库，再逐步扩展知识库和智能分析能力。</p>
+        </div>
+        <div class="governance-principles"><span>权限先行</span><span>原始数据保留</span><span>人工确认入库</span><span>全程可追溯</span></div>
+      </section>
+
+      <section class="governance-check-grid">
+        <article v-for="item in governanceChecks" :key="item.key" class="panel governance-check-card">
+          <div class="governance-check-head"><div class="governance-check-icon"><AppIcon :name="item.key === 'identity' ? 'users' : item.key === 'binding' ? 'link' : item.key === 'source' ? 'database' : item.key === 'wecom' ? 'inbox' : 'report'" :size="16" /></div><UiBadge :tone="governanceStatusTone(item.status)">{{ governanceStatusLabel(item.status) }}</UiBadge></div>
+          <h3>{{ item.label }}</h3><p>{{ item.detail }}</p>
+          <button class="btn btn-ghost btn-mini" @click="governanceAction(item.action)">{{ item.status === 'attention' ? '立即处理' : '查看设置' }} <span aria-hidden="true">→</span></button>
+        </article>
+      </section>
+
+      <section class="governance-lower-grid">
+        <section class="panel governance-flow"><div class="panel-head"><div><div class="section-eyebrow">COLLECTION FLOW</div><h2>一期治理流程</h2></div></div><ol><li><strong>TechExcel 原始导入</strong><span>保留源字段与导入批次</span></li><li><strong>预处理与项目人员绑定</strong><span>识别缺失、失效和冲突数据</span></li><li><strong>企微机器人采集</strong><span>消息验签、去重并进入待归类</span></li><li><strong>人工确认入库</strong><span>选择板块、类型、任务和标准条款</span></li></ol></section>
+        <section class="panel governance-rules"><div class="panel-head"><div><div class="section-eyebrow">OPERATING RULES</div><h2>当前治理边界</h2></div></div><ul><li>机器人消息不会直接生成正式研发记录。</li><li>项目权限先于记录读取、图片访问和报告生成。</li><li>TechExcel 原始数据不覆盖人工维护的负责人绑定。</li><li>标准条款进入标准库后，评审记录可引用具体条款。</li></ul></section>
+      </section>
+    </template>
 
     <template v-else-if="tab === 'features' && featureData">
       <section class="stats-grid admin-stats">
@@ -461,6 +525,27 @@ function toggleRoleCapability(capability, checked) {
 .admin-message { margin-bottom: 16px; }
 .inline-success { padding: 10px 13px; border: 1px solid #bde5d4; border-radius: 10px; background: #effaf5; color: #187457; font-size: 13px; }
 .admin-stats { margin-bottom: 20px; }
+.governance-intro { display: flex; align-items: center; justify-content: space-between; gap: 24px; margin-bottom: 18px; background: linear-gradient(135deg, #fff 0%, #f4f7ff 100%); }
+.governance-intro h2 { margin: 4px 0; }
+.governance-intro p { max-width: 650px; margin: 0; }
+.governance-principles { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 7px; max-width: 260px; }
+.governance-principles span { padding: 7px 9px; border: 1px solid #d9e3f6; border-radius: 999px; background: #fff; color: #46639a; font-size: 11px; }
+.governance-check-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-bottom: 18px; }
+.governance-check-card { display: flex; min-height: 190px; flex-direction: column; gap: 9px; padding: 15px; }
+.governance-check-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.governance-check-icon { display: grid; width: 31px; height: 31px; place-items: center; border-radius: 9px; background: var(--primary-soft); color: var(--primary); }
+.governance-check-card h3 { margin: 2px 0 0; color: #33445f; font-size: 13px; }
+.governance-check-card p { min-height: 38px; margin: 0; color: var(--muted); font-size: 11px; line-height: 1.6; }
+.governance-check-card .btn { align-self: flex-start; margin-top: auto; }
+.governance-lower-grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(320px, .9fr); gap: 18px; }
+.governance-flow ol, .governance-rules ul { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.governance-flow li { display: grid; grid-template-columns: 26px minmax(140px, 1fr) minmax(140px, 1fr); gap: 10px; align-items: center; padding: 10px 0; border-top: 1px solid #edf1f6; counter-increment: governance-step; }
+.governance-flow ol { counter-reset: governance-step; }
+.governance-flow li::before { content: counter(governance-step); display: grid; width: 24px; height: 24px; place-items: center; border-radius: 50%; background: var(--primary-soft); color: var(--primary); font-size: 11px; font-weight: 700; }
+.governance-flow li strong { color: #364a6d; font-size: 12px; }
+.governance-flow li span { color: var(--muted); font-size: 11px; }
+.governance-rules li { position: relative; padding-left: 17px; color: #586a84; font-size: 12px; line-height: 1.7; }
+.governance-rules li::before { position: absolute; left: 0; color: var(--primary); content: '✓'; font-weight: 700; }
 .section-eyebrow { margin-bottom: 5px; color: #8291aa; font-size: 10px; font-weight: 750; letter-spacing: .12em; }
 .feature-workspace { display: grid; grid-template-columns: minmax(340px, 400px) minmax(0, 1fr); gap: 20px; align-items: start; }
 .policy-section { padding: 17px 0; border-top: 1px solid #edf1f6; }
@@ -543,6 +628,7 @@ function toggleRoleCapability(capability, checked) {
   .feature-workspace, .role-top-grid { grid-template-columns: 1fr; }
   .role-capability-layout { grid-template-columns: 190px minmax(0, 1fr); }
   .binding-list { max-height: none; }
+  .governance-check-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (max-width: 720px) {
   .admin-hero { align-items: flex-start; padding: 20px; }
@@ -557,11 +643,18 @@ function toggleRoleCapability(capability, checked) {
   .panel-action-footer .btn { width: 100%; }
   .binding-item { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .binding-source { grid-column: 1 / -1; }
+  .governance-intro { align-items: flex-start; flex-direction: column; }
+  .governance-principles { justify-content: flex-start; max-width: none; }
+  .governance-check-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .governance-lower-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 480px) {
   .admin-view-tabs { gap: 8px; }
   .admin-view-tab span { display: none; }
   .status-options, .role-selector { grid-template-columns: 1fr; }
   .selected-role-summary { flex-direction: column; }
+  .governance-check-grid { grid-template-columns: 1fr; }
+  .governance-flow li { grid-template-columns: 26px 1fr; }
+  .governance-flow li span { grid-column: 2; }
 }
 </style>

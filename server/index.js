@@ -721,6 +721,90 @@ app.get('/api/admin/features', async (req, res) => {
   res.json({ defaults: FEATURE_DEFAULTS, labels: FEATURE_LABELS, flags: listFeatureFlags(), users: listLocalUsers() });
 });
 
+// 治理总览与审计查询。只返回治理状态，不返回任何企微密钥或开放接口原令牌。
+function bindingSummary() {
+  const statuses = { complete: 0, incomplete: 0, stale: 0 };
+  const missingRoles = Object.fromEntries(SECTION_KEYS.map(key => [key, 0]));
+  const staleRoles = Object.fromEntries(SECTION_KEYS.map(key => [key, 0]));
+  const projects = getProjects().map(project => {
+    const state = ownerBindingState(project.owners);
+    statuses[state.status] = (statuses[state.status] || 0) + 1;
+    for (const role of state.missingRoles) missingRoles[role] = (missingRoles[role] || 0) + 1;
+    for (const role of state.staleRoles) staleRoles[role] = (staleRoles[role] || 0) + 1;
+    return { code: project.code, name: project.name, status: state.status, missingRoles: state.missingRoles, staleRoles: state.staleRoles };
+  });
+  return { total: projects.length, statuses, missingRoles, staleRoles, projects };
+}
+
+function wecomBotStatus(req) {
+  const projectMap = WECOM_BOT_PROJECT_MAP && typeof WECOM_BOT_PROJECT_MAP === 'object' ? WECOM_BOT_PROJECT_MAP : {};
+  const base = String(process.env.PUBLIC_BASE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
+  return {
+    configured: !!(WECOM_BOT_TOKEN && WECOM_BOT_ENCODING_AES_KEY),
+    tokenConfigured: !!WECOM_BOT_TOKEN,
+    encodingAesKeyConfigured: !!WECOM_BOT_ENCODING_AES_KEY,
+    corpIdConfigured: !!WECOM_BOT_CORP_ID,
+    projectMapCount: Object.keys(projectMap).length,
+    callbackPath: '/api/wecom/bot/callback',
+    callbackUrl: `${base}/api/wecom/bot/callback`
+  };
+}
+
+app.get('/api/admin/governance/overview', async (req, res) => {
+  const user = await withAdmin(req, res); if (!user) return;
+  const ingest = db.prepare('SELECT status, COUNT(*) AS count FROM ingest_messages GROUP BY status').all();
+  const ingestCounts = Object.fromEntries(ingest.map(row => [row.status, row.count]));
+  const users = db.prepare('SELECT status, COUNT(*) AS count FROM local_users GROUP BY status').all();
+  const recentAudit = db.prepare(`SELECT a.id, a.actor_id, COALESCE(u.display_name, a.actor_id) AS actor_name,
+      a.action, a.target_type, a.target_id, a.created_at
+    FROM audit_logs a LEFT JOIN local_users u ON u.id = a.actor_id ORDER BY a.id DESC LIMIT 8`).all();
+  res.json({
+    binding: bindingSummary(),
+    bot: wecomBotStatus(req),
+    ingest: ingestCounts,
+    users: Object.fromEntries(users.map(row => [row.status, row.count])),
+    featureOverrides: listFeatureFlags().length,
+    recentAudit
+  });
+});
+
+app.get('/api/admin/project-bindings/summary', async (req, res) => {
+  const user = await withAdmin(req, res); if (!user) return;
+  res.json(bindingSummary());
+});
+
+app.get('/api/admin/wecom-bot/status', async (req, res) => {
+  const user = await withAdmin(req, res); if (!user) return;
+  res.json(wecomBotStatus(req));
+});
+
+app.get('/api/admin/audit-logs', async (req, res) => {
+  const user = await withAdmin(req, res); if (!user) return;
+  const page = Math.max(1, Number(req.query.page) || 1);
+  const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize) || 30));
+  const action = String(req.query.action || '').trim();
+  const actorId = String(req.query.actorId || '').trim();
+  const targetType = String(req.query.targetType || '').trim();
+  const conditions = [];
+  const params = [];
+  if (action) { conditions.push('a.action = ?'); params.push(action); }
+  if (actorId) { conditions.push('a.actor_id = ?'); params.push(actorId); }
+  if (targetType) { conditions.push('a.target_type = ?'); params.push(targetType); }
+  const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+  const total = db.prepare(`SELECT COUNT(*) AS count FROM audit_logs a ${where}`).get(...params).count;
+  const rows = db.prepare(`SELECT a.id, a.actor_id, COALESCE(u.display_name, a.actor_id) AS actor_name,
+      a.action, a.target_type, a.target_id, a.detail, a.created_at
+    FROM audit_logs a LEFT JOIN local_users u ON u.id = a.actor_id ${where}
+    ORDER BY a.id DESC LIMIT ? OFFSET ?`).all(...params, pageSize, (page - 1) * pageSize)
+    .map(row => {
+      let detail = row.detail;
+      try { detail = JSON.parse(row.detail); } catch { /* keep legacy text */ }
+      return { id: row.id, actorId: row.actor_id, actorName: row.actor_name, action: row.action,
+        targetType: row.target_type, targetId: row.target_id, detail, createdAt: row.created_at };
+    });
+  res.json({ rows, total, page, pageSize });
+});
+
 app.put('/api/admin/features/:key', async (req, res) => {
   const user = await withAdmin(req, res, 'admin:feature'); if (!user) return;
   const key = req.params.key;

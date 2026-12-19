@@ -101,6 +101,10 @@ export const api = {
   updateUserRoles: (userId, roles) => request(`/api/admin/users/${encodeURIComponent(userId)}/roles`, json('PUT', { roles })),
   adminFeatures: () => request('/api/admin/features'),
   updateFeature: (key, body) => request(`/api/admin/features/${encodeURIComponent(key)}`, json('PUT', body)),
+  governanceOverview: () => request('/api/admin/governance/overview'),
+  projectBindingSummary: () => request('/api/admin/project-bindings/summary'),
+  wecomBotStatus: () => request('/api/admin/wecom-bot/status'),
+  auditLogs: (query = {}) => request('/api/admin/audit-logs', { query }),
 
   // techexcel 导入与处理规则（管理员）
   importTechExcel: (file, { force = false, dryRun = false } = {}) => request('/api/admin/techexcel/import', {
